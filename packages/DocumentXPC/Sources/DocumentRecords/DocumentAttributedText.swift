@@ -20,7 +20,7 @@ public struct DocumentTextAttachment: Codable {
 
 public struct DocumentTextRun: Codable {
     public let location: Int
-    public let length: Int
+    public var length: Int
     public var fontName: String?
     public var fontSize: Double?
     public var bold: Bool

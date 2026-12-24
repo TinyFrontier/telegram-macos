@@ -227,9 +227,78 @@ final class DocumentTextCoreTests: XCTestCase {
             ("<u>a<s style=\"text-decoration:none\">b</s></u><u style=\"text-decoration-line: none\">c</u>", ["a:u", "b:u", "c:"]),
             ("<s>a<span style=\"text-decoration: underline\">b</span></s><span style=\"text-decoration: underline line-through red\">c</span>", ["a:s", "b:us", "c:us"]),
             ("<b style=\"mso-bidi-font-weight:normal;font-weight\">a</b><b style=\"font-weight:heavy\">b</b>", ["a:b", "b:b"]),
+            ("<p style=\"font: bold 12px Arial\">a</p><p style=\"font: italic 600 12px/1.5 'Segoe UI',sans-serif\">b</p><p style=\"font: 500 small serif\">c</p>", ["a:b", "b:bi", "c:"]),
+            ("<b>a<i style=\"font: 12px / 2 Arial\">b</i><i style=\"font: inherit\">c</i></b>", ["a:b", "b:", "c:b"]),
+            ("<b style=\"font: 12px\">a</b><b style=\"font: bold bold 12px Arial\">b</b><b style=\"font: 12 Arial\">c</b>", ["a:b", "b:b", "c:b"]),
+            ("<p style=\"font-weight: bold; font: 12px Arial\">a</p><p style=\"font: 12px Arial; font-weight: bold\">b</p>", ["a:", "b:b"]),
+            ("<p style=\"font: bold 12px Arial !important; font-weight: normal\">a</p>", ["a:b"]),
         ] {
             XCTAssertEqual(try styles(html), expected, html)
         }
+    }
+
+    func testWhiteSpaceStylesKeepSpacesAndLines() throws {
+        let code = "<meta charset='utf-8'><div style=\"color: #ccc;white-space: pre;\"><div>func a() {</div><div><span>    return</span><span>  1</span></div><br><div>}</div></div>"
+        XCTAssertEqual(try text(code), "func a() {\n    return  1\n\n}\n")
+        for (html, expected) in [
+            ("<p style=\"white-space: PRE-WRAP\">a  b\n\tc</p>", "a  b\n\tc\n"),
+            ("<p style=\"white-space: pre-line\">a\nb</p>", "a\nb\n"),
+            ("<span style=\"white-space-collapse: preserve;\">a  b</span>", "a  b"),
+            ("<div style=\"white-space: pre\">a  <b>b  </b><i style=\"white-space: normal\">c  d</i>  e</div>", "a  b  c d  e\n"),
+            ("<div style=\"white-space: pre\"><p style=\"white-space: nowrap\">a  b</p><p>c  d</p></div>e  f", "a b\nc  d\ne f"),
+            ("<pre style=\"white-space: normal\">a  b\nc</pre>", "a b c\n"),
+            ("<p style=\"white-space: pre; white-space: wrong\">a  b</p>", "a  b\n"),
+            ("<p style=\"white-space: normal; white-space: pre !important; white-space: normal\">a  b</p>", "a  b\n"),
+            ("x <span style=\"white-space: pre\"> a </span> y", "x  a  y"),
+            ("a <span style=\"white-space: pre\">\nb </span>", "a\nb"),
+            ("<pre>\r\na\r\n\rb</pre>", "a\n\nb\n"),
+            ("<div style=\"white-space: pre\"><div>a</div>\n<div>b</div>\n\n<div>c</div></div>", "a\nb\n\nc\n"),
+            ("a<pre>\n</pre>b", "a\n\nb"),
+            ("<table style=\"white-space: pre\">\n<tr>\n<td>a  b</td>\n<td>c</td>\n</tr>\n</table>", "a  b\tc\n"),
+        ] {
+            XCTAssertEqual(try text(html), expected, html)
+        }
+    }
+
+    func testHiddenElementsStayOutOfTheText() throws {
+        for (html, expected) in [
+            ("a<div style=\"display:none\">s<p style=\"display:block\">s</p></div>b", "ab"),
+            ("a <span hidden>s<br>s &amp; s</span> b", "a b"),
+            ("<div>x<span style=\"DISPLAY: None !important\">s</div>y", "x\ny"),
+            ("<div style=\"display:none\"><p>s</div>b", "b"),
+            ("a<br hidden>b<hr style=\"display:none\">c", "abc"),
+            ("<p>a<p hidden>s<p>b</p>", "a\nb\n"),
+            ("<ul><li>a<li style=\"display:none\">s<li>b</ul>", "a\nb\n"),
+            ("<table><tr><td>a<td style=\"display:none\">s<td>b</table>", "a\tb\n"),
+            ("<a style=\"color:red\" href=\"https://example.org\" hidden>s</a>b", "b"),
+            ("<div hidden style=\"display:block\">a</div><p hidden=\"until-found\">b</p>", "a\nb\n"),
+            ("<p data-hidden aria-hidden=\"true\" title=\"hidden\">a</p><p style=\"display:none;display:block\">b</p>", "a\nb\n"),
+            ("<p style=\"visibility:hidden\">a</p>", "a\n"),
+        ] {
+            XCTAssertEqual(try text(html), expected, html)
+        }
+    }
+
+    func testQuotesInsideUnquotedAttributesAreOrdinary() throws {
+        for (html, expected) in [
+            ("<p title=it's>a</p><p>b</p>", "a\nb\n"),
+            ("<p title=5\">a</p><p x'y \"z>b</p>", "a\nb\n"),
+            ("<p title = \"a>b\">a</p><p title='\">'>b</p>", "a\nb\n"),
+            ("<br title=it's>a</p x=it's>b", "a\nb"),
+        ] {
+            XCTAssertEqual(try text(html), expected, html)
+        }
+        let link = try XCTUnwrap(DocumentHTMLParser.importText(data: Data("<a title=it's href=https://example.org>site</a>".utf8), sanitized: true))
+        XCTAssertEqual(link.runs.map(\.link), ["https://example.org"])
+    }
+
+    func testStyledMarkupStaysLinear() throws {
+        let deep = String(repeating: "<div style=\"white-space:pre\">", count: 60) + String(repeating: " \n", count: 30_000) + "a"
+        XCTAssertEqual(try text(deep).utf8.count, 60_001)
+        let styled = String(repeating: "<b style=\"font:italic 12px a;white-space:pre\">a </b>", count: 3_900)
+        XCTAssertEqual(try text(styled).utf8.count, 7_799)
+        XCTAssertEqual(try text("<div hidden>" + String(repeating: "a \n&amp;", count: 100_000) + "</div>b"), "b")
+        XCTAssertEqual(try text("<a " + String(repeating: "x='", count: 200_000) + ">b"), "b")
     }
 
     func testUnclosedTagsStayLinear() throws {
