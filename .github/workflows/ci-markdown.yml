@@ -1,0 +1,29 @@
+name: Markdown on Linux
+on:
+  push:
+    branches: ['ci-markdown*']
+permissions:
+  contents: read
+env:
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [DocumentProcessTests, DocumentTextCoreTests]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          tools/test-linux-parsers ${{ matrix.suite }} --prefix "docker run --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE" 2>&1 | tee out.txt; grep -rhE 'DIGEST|TIME|PROCESS ' out.txt .build --include='*.txt' --include='*.log' --include='*.xml' --include=out.txt | sort -u
