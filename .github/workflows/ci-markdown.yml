@@ -1,0 +1,34 @@
+name: Markdown on Linux
+on:
+  push:
+    branches: ['ci-markdown*']
+permissions:
+  contents: read
+env:
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [DocumentTextCoreTests]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          docker run --rm --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD/packages/DocumentXPC $SWIFT_IMAGE swift test -c release -Xswiftc -enable-testing --filter MarkdownDump 2>&1 | tee test.txt | tail -20; grep ADDRESS packages/DocumentXPC/test.txt test.txt || true
+          cd packages/DocumentXPC; tar czf dump.tar.gz markdown-dump.txt markdown-documents.txt markdown-sweep.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dump
+          path: packages/DocumentXPC/dump.tar.gz

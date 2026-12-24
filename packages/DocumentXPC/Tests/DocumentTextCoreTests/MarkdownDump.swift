@@ -1,0 +1,498 @@
+import DocumentRecords
+@testable import DocumentTextCore
+import Foundation
+import XCTest
+
+@available(macOS 12.0, *)
+final class MarkdownDump: XCTestCase {
+    private struct Generator: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return (state ^ (state >> 32)) &* 0xd6e8_feb8_6659_fd93
+        }
+    }
+
+    private static let blocks = [
+        "- ", "* ", "1. ", "2) ", "> ", "# ", "## ", "    ", "  ", " ", "\t", "\n", "\n\n", "```\n", "~~~ x\n", "---\n", "===\n", "***", "a\n", "b", "|", "| a | b |\n", "|-|:-:|\n", "-|-\n",
+        "[a]: /u\n", "[b]: <https://example.org/x> 't'\n", "^[c]: d\n", "<div>\n", "</div>", "<!-- ", "-->", "<pre>\n", "</pre>", "x\ny", "\\",
+    ]
+    private static let inlines = [
+        "*", "**", "***", "_", "__", "~", "~~", "`", "``", "[", "]", "(", ")", "![", "^[", "](u)", "](https://example.org/v 't')", "[a]", "[b][]", "[c]", "<b>", "</b>", "<x y='", "'", "\"", "\\", "&amp;", "&#42;", "&",
+        ";", "a", "b", " ", "  \n", "\n", "é", "“", "🙂", "www.a.b ", "http://a.b ", "a@b.c", "_a", "!", "-", "<http://q.r>", "\u{a0}", "\\\n", "<!--", "--->", "<?", "?>", "<![CDATA[", "]]>",
+    ]
+
+
+    private static let own: [String] = [
+        "# a *b*\u{a}\u{a}text **c**\u{a}",
+        "Setext\u{a}===\u{a}",
+        "- a\u{a}- b\u{a}\u{a}  c\u{a}    1. x\u{a}    2) y\u{a}",
+        "5. five\u{a}6. six",
+        "> q\u{a}> > r\u{a}lazy",
+        "```swift ignored\u{a}code\u{a}\u{a}x\u{a}```",
+        "    indented\u{a}",
+        "***\u{a}",
+        "| a | b |\u{a}|:-:|--:|\u{a}| `x|y` | **z** |\u{a}| only |\u{a}| 1 | 2 | 3 |\u{a}",
+        "a\u{5c}\u{a}b  \u{a}c\u{a}d",
+        "~~s~~ ~t~ ~~~x~~~",
+        "https://example.org www.example.org a@b.co",
+        "<https://a.b/c?d=e f> <https://a.b/\u{fc}> <me@x.org>",
+        "[l](u \u{22}title\u{22}) [r][R] [R] [R][]\u{a}\u{a}[r]: /url 'T'",
+        "![alt *x*](img.png \u{22}T\u{22}) [![i](a)](b)",
+        "<div>\u{a}x\u{a}</div>\u{a}\u{a}y <b>z</b>",
+        "&amp; &copy; &#0; &#x1F600; &bogus;",
+        "- [ ] todo\u{a}- [x] done",
+        "a[^1]\u{a}\u{a}[^1]: note",
+        "^[attr](inflect: true)",
+        "\u{22}smart\u{22} -- ... 'q'",
+        "# \u{a}\u{a}-\u{a}\u{a}>\u{a}",
+        "x\u{0}y",
+        "",
+        "\u{a}\u{a}",
+        "a\u{2028}b",
+        "\u{feff}bom",
+        "[a](<b c>) [a](javascript:x) [a](http://ex ample) [a]() [a](\u{e9}) [a](%zz) [a](a b)",
+        "*a **b* c**",
+        "`` a ` b ``  `  ` ` a `",
+        "a\u{9}b\u{a}\u{9}c",
+        "- a\u{a}\u{a}\u{a}- b\u{a}<!-- -->\u{a}- c",
+        "|a|\u{a}|-|\u{a}",
+        "1. a\u{a}1. b\u{a}- c",
+        "- # h\u{a}- > q\u{a}- ```\u{a}  c",
+        "***a***",
+        "~~**a** b~~",
+        "a<br>b<br/>",
+        "[x\u{a}",
+        "\u{5c}* \u{5c}a",
+        "line\u{d}\u{a}next\u{d}third",
+        "```\u{a}unclosed",
+        "| a |\u{a}| - |\u{a}| x |\u{a}\u{a}para",
+        "a | b\u{a}- | -\u{a}c | d",
+        "<!-- c -->",
+        "![](x) ![a](b)",
+        "a ^[x **b**](k: 'v') ^[y] ^[z](inflect: true, a: {b: 1}) ^[](a: 1) ^[q](bad",
+        "[x](u)^[a](b)",
+        "^[a [b](c)](d: 1)",
+        "[^a](b)",
+        "^[a][b]\u{a}\u{a}^[b]: u",
+        "a\u{a}---\u{a}",
+        "[a]: b\u{a}===",
+        "[a]: /u\u{a}[a]: /v\u{a}\u{a}[a]",
+        "[a]:\u{a}/u\u{a}'ti\u{a}tle'\u{a}\u{a}[a]",
+        "[\u{1e9e}]\u{a}\u{a}[SS]: /u",
+        "[a]: <> 'x'\u{a}\u{a}[a]",
+        "[a\u{5c}]b]: u\u{a}\u{a}[a\u{5c}]b]",
+        "[a]: u 'x' y\u{a}\u{a}[a]",
+        "[a]: u\u{a}'x' y\u{a}\u{a}[a]",
+        "| a |\u{a}| :-- |\u{a}| b |\u{a}> q\u{a}",
+        "a\u{a}| b |\u{a}|---|\u{a}| c |\u{a}",
+        "|a|b|\u{a}|-|-|\u{a}|x\u{5c}|y|`z\u{5c}|w`|\u{a}||\u{a}| |  |\u{a}",
+        "  |a|\u{a}  |-|\u{a}    |b|\u{a}|c|\u{a}",
+        "- |a|\u{a}  |-|\u{a}  |b|\u{a}",
+        "|a|\u{a}|-|\u{a}\u{a}|b|",
+        "a|b\u{a}-|-\u{a}x\u{a}y",
+        "|a|\u{a}|-|\u{a}- x",
+        "|a|\u{a}|-|\u{a}# x",
+        "|a|b|\u{a}|-|",
+        "a\u{a}-",
+        "a\u{a}:-",
+        "a\u{a}-:\u{a}b",
+        "a\u{a}|-|",
+        "| *a | b* |\u{a}|-|-|",
+        "|a|\u{a}|-|\u{a}|[x](y)|",
+        "|a|\u{a}|-|\u{a}|b| c|d\u{a}",
+        "|a\u{5c}\u{5c}|b|\u{a}|-|-|",
+        "| a | b |\u{a}| - | - |\u{a}| c\u{a}| d | e | f |\u{a}lazy",
+        "~a~~ ~~b~",
+        "~~a~b~~",
+        "~~ a~~",
+        "a~~b~~c",
+        "~~~a~~~ b",
+        "~~a\u{a}\u{a}b~~",
+        "*a~~b*c~~",
+        "~~*a~~*",
+        "www.a.b/c). (www.a.b) www.a.b... http://a http:// https://a.b/<x WWW.A.B ftp://a.b/c xhttp://a.b www. www.a_b.c www.a.b_c www.a_.c.d a.www.b.c (http://a.b/?q=(x)) http://a.b&amp; http://a.b&x;y; *www.a.b* www.a.b*c* \u{22}www.a.b\u{22} www.a.b' http://localhost:80/x",
+        "a.b-c_d@a.b a@b a@b.c_ a@b.c- .@b.c a+b@c.d. mailto:a@b.c xmpp:a@b.c/d mailto:a@b a@b@c.d <a@b.c> a@b.c.d. A@B.C @a.b a@.b",
+        "[www.a.b](c) [a@b.c](c) ![www.a.b](c) `www.a.b` \u{5c}www.a.b",
+        "[a www.a.b",
+        "http://ex\u{e4}mple.com/\u{e4} http://a.b/\u{a0}x http://a.b\u{3002}",
+        "http://a.b\u{5c}*c www.a.b/~~x~~",
+        "https://a.b/]x [z https://a.b/]x",
+        "<a  b='c' d = e f>x</a > <a b=\u{22}c\u{22}d> <a/ > </a b> <!-- a -- b --> <!--> <!---> <?x?> <!X y> <![CDATA[a]]> <a\u{a}b> <1> <a_b> <a :b _c.d=''>",
+        "<a@b.c> <x:y> <xy:z> <xy:> <a+b.c-d:e<> <made-up:x>",
+        "<pre>\u{a}\u{a}a\u{a}</pre> x\u{a}y",
+        "<!-- a\u{a}\u{a}b --> c\u{a}d",
+        "<div\u{a}x\u{a}\u{a}y",
+        "text\u{a}<div>\u{a}x",
+        "text\u{a}<b>\u{a}x",
+        "<b>\u{a}x\u{a}\u{a}y",
+        "<b> x\u{a}y",
+        "</b>\u{a}x",
+        "<script>a</script>\u{a}b",
+        "<textarea>\u{a}\u{a}</textarea>",
+        "<?a\u{a}\u{a}?>\u{a}b",
+        "<!A\u{a}\u{a}>\u{a}b",
+        "<![CDATA[\u{a}\u{a}]]>\u{a}b",
+        "> <div>\u{a}> a\u{a}b",
+        "- <div>\u{a}\u{a}  a",
+        "<source>\u{a}x",
+        "<search>\u{a}x",
+        "<h1>x\u{a}y",
+        "   <div>\u{a}x",
+        "    <div>",
+        "![a [b](c) d](e)",
+        "[a [b](c) d](e)",
+        "[a ![b](c) d](e)",
+        "[a <b c=\u{22}](x)\u{22}>](d)",
+        "[a `](x)`](d)",
+        "[a](b 'c\u{22}d' )",
+        "[a](b (c))",
+        "[a](b 'c' d)",
+        "[a](<b\u{a}c>)",
+        "[a](b\u{a}'c'\u{a})",
+        "[a](\u{5c}(b\u{5c}) \u{22}\u{5c}\u{22}&amp;\u{22})",
+        "[a](b&amp;c&copy;)",
+        "[a]( )",
+        "[a][]\u{a}\u{a}[a]: b",
+        "[a] [b]\u{a}\u{a}[b]: c",
+        "[a][b][c]\u{a}\u{a}[c]: d\u{a}[b]: e",
+        "[]\u{a}\u{a}[]: x",
+        "[a](((b)))",
+        "[a](b(c)",
+        "[a]\u{a}(b)",
+        "![a]\u{a}\u{a}[a]: b 'c'",
+        "[a](b\u{5c}\u{a}c)",
+        "**a*",
+        "*a**",
+        "****a****",
+        "a*b*c",
+        "_a_b_",
+        "__a__b",
+        "*(a*",
+        "**a**b",
+        "*a _b* c_",
+        "***a* b**",
+        "***a** b*",
+        "*a***b**",
+        "**a *b***",
+        "a * b *",
+        "*\u{a0}a*",
+        "*$*a",
+        "*\u{a3}*a",
+        "_\u{e9}_\u{e9}",
+        "**\u{201c}a\u{201d}**\u{431}",
+        "*a*\u{1f600}b*",
+        "_\u{1f600}_a",
+        "** a**",
+        "*****",
+        "a***",
+        "`a",
+        "``a`",
+        "`a\u{a}b`",
+        "` a`",
+        "`\u{a} a `",
+        "`` ` ``",
+        "\u{5c}`a`",
+        "<a href=\u{22}`\u{22}>`",
+        "`<a href=\u{22}`\u{22}>`",
+        "a&#35;&#x23;&#xD800;&#1114112;&#99999999;&#;&#x;&amp&nbsp;&#128;&#x0;&AMP;&ThickSpace;&#160;",
+        "a  \u{a}  b",
+        "a   \u{a}\u{a}b",
+        "a\u{5c}",
+        "a  ",
+        "# a \u{5c}",
+        "# a  #  ",
+        "# a #b",
+        "#a",
+        "####### a",
+        "# a\u{5c}#",
+        "## ##",
+        "#\u{9}a",
+        "a\u{a}==",
+        "a\u{a}== =",
+        "  a\u{a}   ===",
+        "    a\u{a}===",
+        "a\u{a}    b",
+        "\u{9}a",
+        "  \u{9}a",
+        "-\u{9}a",
+        "-\u{9}\u{9}a",
+        "- a\u{a}\u{9}b",
+        "- a\u{a}\u{a}\u{9}b",
+        "1.\u{9}a\u{a}\u{a}  b",
+        "-   a\u{a}\u{a}    b",
+        "-     a",
+        "-\u{a}  a",
+        "-\u{a}\u{a}  a",
+        "- \u{a}- a",
+        "a\u{a}-\u{a}b",
+        "a\u{a}1. b",
+        "a\u{a}2. b",
+        "a\u{a}- b",
+        "0. a",
+        "00. b",
+        "1234567890. a",
+        "999999999. a\u{a}1. b",
+        "-1. a",
+        "1) a\u{a}1. b",
+        "* a\u{a}+ b\u{a}- c",
+        "- a\u{a}  - b\u{a}   - c\u{a}    - d\u{a}     - e",
+        "- a\u{a}\u{a}  - b\u{a}\u{a}\u{a}  c",
+        "> - a\u{a}> - b\u{a}c\u{a}> d",
+        "> ```\u{a}> a\u{a}b",
+        "> a\u{a}    b",
+        ">     a",
+        ">\u{9}a",
+        ">a\u{a}>\u{a}>b",
+        "> a\u{a}---",
+        "- a\u{a}---",
+        "- ---",
+        "* * *",
+        "* a *",
+        "- - a",
+        "```a`b\u{a}c\u{a}```",
+        "~~~a`b\u{a}c\u{a}~~~~",
+        "````\u{a}```\u{a}````",
+        "  ```\u{a}  a\u{a} b\u{a}   c\u{a}  ```",
+        "```\u{a}\u{a}\u{a}```",
+        "```\u{a}```",
+        "``` a&amp;b\u{5c}* c \u{a}```",
+        "```\u{a}a\u{a}    ```\u{a}```",
+        "- ```\u{a}  a\u{a}\u{a}  b\u{a}- c",
+        "    a\u{a}\u{a}\u{a}    b\u{a}\u{a}\u{a}c",
+        "    a\u{a}      b\u{a}  c",
+        "\u{a}\u{a}    a",
+        "a\u{d}\u{d}b",
+        "\u{feff}# a",
+        "\u{c}a",
+        "a\u{b}b",
+        "\u{c}\u{a}",
+        "a\u{a}\u{c}\u{a}b",
+        " \u{a0}a\u{a0} ",
+        "\u{2028}a",
+        "a \u{a0}\u{a}b",
+        "***a",
+        "***\u{a}---\u{a}___",
+        "-- -",
+        "*-*",
+        "_ _ _ a",
+        " * * *",
+        "+ + +",
+        "[x]: y\u{a}",
+        "[x]: y\u{a}# [x]",
+        "a\u{a}[x]: y",
+        "> [x]: y\u{a}\u{a}[x]",
+        "[x]: y\u{a}[z]: w\u{a}q [x] [z]",
+        "[x]: y 'z\u{a}\u{a}[x]",
+        "a <br/> b\u{a}<br>c",
+        "|a|\u{a}|-|\u{a}|<b>|&amp;|",
+        "|a|\u{a}|-|\u{a}|a  \u{a}",
+        "\u{1f468}\u{200d}\u{1f469} *a*",
+        "*a*\u{301}",
+        "\u{5c}\u{a}",
+        "\u{5c}\u{e9}\u{5c}\u{5c}\u{5c}a\u{5c}<",
+        "a\u{0}\u{a}\u{0}```",
+        "*![a *b*](c)*",
+        "[*![a](b)* c](d 'T')",
+        "![a `c` <b> \u{5c}\u{a}d\u{a}e](f 'T')",
+        "![a ![b](c 'x') d](e)",
+        "![a@b.c www.a.b](e)",
+        "<div>\u{a}\u{a}<p>\u{a}\u{a}a",
+        "- <div>\u{a}- <p>",
+        "[a](x)[b](y) [a](x)[b](x)",
+        "a\u{9}\u{a}b",
+        "a \u{9} \u{a}b",
+        "a\u{a}\u{a}\u{a}",
+        "a\u{b} \u{a}b",
+        "```\u{a}```\u{a}a",
+        "- ```\u{a}- a",
+        "[a a@b.c",
+        "*a@b.c*d@e.f",
+        "a\u{5c}_b@c.d a&amp;b@c.d",
+        "a@b.c@d.e",
+        "^[a](b(c)d) ^[a](b(c) ^[a](\u{a}) ^[a](b\u{a}c) ^[a]('\u{5c})') ^[a](')') ^[a]() ^[a] (b)",
+        "[a ^[b](c) d](e)",
+        "^[a](b [c](d)",
+        "^[^[a](b)](c)",
+        "!^[a](b)",
+        "^^[a](b)",
+        "\u{5c}^[a](b)",
+        "^![a](b)",
+        "|a|\u{a}|-|\u{a}<b>",
+        "|a|\u{a}|-|\u{a}<div>",
+        "> |a|\u{a}> |-|\u{a}b",
+        "|a|\u{a}|-|\u{a}||\u{a}|\u{a}| |\u{a}x",
+        "||\u{a}|-|",
+        "|\u{a}|-|",
+        "a\u{a}|-",
+        "a|\u{a}-|",
+        "a|b|\u{a}-|-",
+        "[a]: b\u{a}|c|\u{a}|-|",
+        "[a]: b\u{a}[c]: d\u{a}-|-",
+        "x\u{a}[a]: b\u{a}-",
+        "|a|\u{a}|-|\u{a}|`a|b`|",
+        "| a |\u{a}|:-|\u{a}",
+        "|a|\u{a}| -- - |",
+        "|a|\u{a}|-| x",
+        "|a|\u{a}||-||",
+        "|a|b|\u{a}| - | :-: |",
+        "a\u{d}\u{a}-\u{d}\u{a}|",
+        "    |a|\u{a}    |-|",
+        "a\u{a}    |-|",
+        "- a\u{a}|-|",
+        "a\u{85}b",
+        "a\u{a}<b>\u{a}",
+        "<a\u{a}",
+        "</a\u{a}>",
+        "<b >\u{a}x",
+        "<b/>\u{a}x",
+        "<b a>\u{a}x",
+        "x <!-- a",
+        "<!-->\u{a}x",
+        "a <!---->b",
+        "<!doctype x>",
+        "<!x y",
+        "<? ?>x",
+        "&#x110000; &#xFFFFFFF; &#12345678;",
+        "[a](&quot;)",
+        "[a](\u{22}b\u{22})",
+        "[a](b\u{22}c\u{22})",
+        "[a](b\u{22}c)",
+        "[a](b '')",
+        "[a](<>)",
+        "[a](<b>c)",
+        "[a](<b\u{5c}>c>)",
+        "[a](\u{a} b)",
+        "[a](b\u{a0}c)",
+        "[a](b  'c'  )",
+        "[a](b'c')",
+        "[a](b 'c''d')",
+        "[a](b (c(d)))",
+        "[a](b\u{1}c)",
+        "`a``b`",
+        "[`a]`(b)",
+        "[a\u{a}\u{a}b](c)",
+        "\u{5c}[a](b)",
+        "[a\u{5c}](b)",
+        "!\u{5c}[a](b)",
+        "[a]\u{5c}(b)",
+        "# [a]: b",
+        "[a]: b # c",
+        "[a]: <b> c",
+        "[a]: <b>'c'",
+        "[a]:b",
+        "[ a  \u{a} b ]: c\u{a}\u{a}[a b]",
+        "[a] : b",
+        "   [a]: b\u{a}\u{a}[a]",
+        "[a]: b\u{a}c\u{a}\u{a}[a]",
+        "[a[b]: c",
+        "[a\u{5c}[b]: c\u{a}\u{a}[a\u{5c}[b]",
+        "[]: a",
+        "[ ]: a",
+        "[a]: \u{a}\u{a}[a]",
+        "[*x* y](u) *[a **b**](c)* [`c` <b>](u) [a\u{a}b](c) [a\u{5c}\u{a}b](c)",
+        "[*x* ![i](j) y](u)",
+        "*[*x* ![i](j)](u)*",
+        "[![i](j)](u)",
+        "[![](j)](u)",
+        "[](u)",
+        "![a\u{a}b](c)",
+        "![a\u{5c}\u{a}b](c)",
+        "![](j 't')",
+        "~~[a](b)~~ ~~`c`~~ *<b>* **a\u{a}b**",
+        "[a ^[*b*](c)](d)",
+        "[a [b] c](d)",
+        "[a](b)*c*",
+        "<b>a</b>[<i>x](y)",
+        "[<i>x](y)",
+        "[a\u{a}b ![](c)](d)",
+        "[**a** b ^[c](d)](e)",
+        "[**a** b](e)",
+        "- - 2) 2) 0. + + * * 0. t",
+        "http://\u{1f600}:?>",
+        "http://o::@c",
+        "http://b::@b",
+        "http://\u{e9}:?>",
+        "www.::@w",
+        "http://\u{1f600}:?-",
+        "www.`@m:?>",
+        "http://\u{e9}:#",
+    ]
+
+    func testSweep() throws {
+        var dump = ""
+        for (index, source) in Self.own.enumerated() { dump += line("own\(index)", source) }
+        for value in UInt32(0x80) ..< 0xe01f0 where value < 0x32400 || value > 0xe0000 {
+            guard let scalar = Unicode.Scalar(value) else { continue }
+            for (name, source) in [("star", "a*\(scalar)b* *b\(scalar)*a"), ("under", "\(scalar)_b_ _c_\(scalar)"), ("bare", "http://a\(scalar)b"), ("host", "[x](<http://a\(scalar)b.c/>)"), ("path", "[x](<http://a.b/c\(scalar)d>)")] {
+                dump += line("\(name) \(String(value, radix: 16))", source)
+            }
+        }
+        try dump.write(toFile: "markdown-sweep.txt", atomically: false, encoding: .utf8)
+    }
+
+    func testAddressTime() {
+        for (name, host) in [("cyrillic", String(repeating: "\u{44f}", count: 50)), ("han", String(repeating: "\u{4f8b}", count: 40)), ("mixed", String(repeating: "\u{44f}.\u{4f8b}", count: 60)), ("ascii", String(repeating: "a", count: 50))] {
+            for limit in [500_000, 2_000_000] {
+                var source = "", index = 0
+                while source.utf8.count < limit { source += "[x](<http://\(host)\(index).b/\(host)>)\n"; index += 1 }
+                let start = Date(), read = DocumentMarkdownReader.measured(source)
+                print("ADDRESS \(name) \(source.utf8.count) bytes \(index) links \(read.markdown?.runs.count ?? -1) runs \(String(format: "%.3f s", Date().timeIntervalSince(start)))")
+            }
+        }
+    }
+
+    private func line(_ name: String, _ source: String) -> String {
+        let read = DocumentMarkdownReader.read(source)
+        return "\(name)\t\(String(reflecting: source))\t\(String(reflecting: read?.text ?? "nil"))\t\(String(reflecting: (described(read) ?? []).joined(separator: "; ")))\t\(whole(source))\n"
+    }
+
+    func testDocuments() throws {
+        var random = Generator(state: 77), dump = ""
+        for batch in 0 ..< 200_000 {
+            let count = batch % 10_000
+            let source = (0 ..< Int.random(in: 1 ... 30, using: &random)).map { _ in ((count + Int.random(in: 0 ... 2, using: &random)) % 3 == 0 ? Self.blocks : Self.inlines).randomElement(using: &random)! }.joined()
+            let read = DocumentMarkdownReader.read(source)
+            dump += "\(batch)\t\(String(reflecting: source))\t\(String(reflecting: read?.text ?? "nil"))\t\(String(reflecting: (described(read) ?? []).joined(separator: "; ")))\t\(whole(source))\n"
+        }
+        try dump.write(toFile: "markdown-documents.txt", atomically: false, encoding: .utf8)
+    }
+
+    private func whole(_ source: String) -> String { "" }
+
+    private static let schemes = ["https://", "https://", "https://", "http://", "HTTP://", "ftp://", "tg://", "mailto:", "tel:", "//", "", "www."]
+    private static let hosts = [
+        "example.org", "Example.ORG", "пример.рф", "例え.jp", "münchen.de", "MÜNCHEN.de", "straße.de", "ꭰ.com", "🙂.ws", "xn--e1afmkfd.xn--p1ai", "a_b.c", "127.0.0.1", "[::1]", "[fe80::1%25en0]", "é", "e\u{301}.org", "a..b", "a.", "-a.b",
+        "%41.b", "a b.c", "a|b.c", "a／b.c", "a\u{200f}.b", "a。b", "", "сайт.example.org", "ａ.org", "\u{ad}a.b", "กขค.ไทย", "नमस्ते.भारत", "شبكة.com", String(repeating: "я", count: 70) + ".рф",
+    ]
+    private static let users = ["", "", "", "", "", "", "u@", "u:p@", "é@", ":@", "a:b:c@", "a@b@", "a::@", "%zz@"]
+    private static let ports = ["", "", "", "", "", ":80", ":", ":0", ":99999", ":x", "::", ":80:"]
+    private static let paths = [
+        "", "/", "/a/b.html", "/привет", "/a b", "/%20", "/%zz", "/a%2Fb", "/[x]", "/a|b", "/{x}", "/^`\"", "//x", "/../a", "/a:b", "/🙂", "/e\u{301}", ";p", "/a;b=c", "/\u{a0}", "/@a", "/a//b:", "/http://a:/",
+    ]
+    private static let tails = ["", "", "", "?q=a", "?q=а&b=[1]", "?a=b?c", "#top", "#раздел", "#a#b", "?#", "?q=a|b#c", "?q=%", "#%41"]
+    private static let noise = ["", "", "", "", "", "", "", ":", "@", "/", "é", "%", "[", "]", " ", "#", "?", "|", ".", "\u{feff}", "\u{200e}"]
+
+    func testAddresses() throws {
+        var random = Generator(state: 3299), dump = ""
+        for count in 0 ..< 200_000 {
+            var address = [Self.schemes, Self.users, Self.hosts, Self.ports, Self.paths, Self.tails].map { $0.randomElement(using: &random)! }.joined()
+            let extra = Self.noise.randomElement(using: &random)!
+            let characters = Array(address)
+            let position = Int.random(in: 0 ... characters.count, using: &random)
+            address = String(characters[..<position]) + extra + String(characters[position...])
+            let read = DocumentMarkdownReader.read("[x](<\(address)>)")
+            dump += "\(count)\t\(String(reflecting: address))\t\(extra.isEmpty)\t\(read?.runs.first?.link ?? "nil")\t\(other("[x](<\(address)>)"))\n"
+        }
+        try dump.write(toFile: "markdown-dump.txt", atomically: false, encoding: .utf8)
+    }
+
+    private func other(_ source: String) -> String { "" }
+
+    private func described(_ markdown: DocumentMarkdownText?) -> [String]? {
+        markdown?.runs.map { run in
+            "\(run.location)+\(run.length) \(run.inline) \(run.link ?? "") \(run.alternate ?? "") " + run.components.map { "\($0.identity):\($0.kind):\($0.value):\($0.hint ?? ""):\($0.columns)" }.joined(separator: " ")
+        }
+    }
+}
