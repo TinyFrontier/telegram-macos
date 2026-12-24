@@ -68,6 +68,8 @@ extension IsolatedMessage {
 extension DocumentLimits {
     static let pageSize = 1
     static let maximumCarriedBytes = IsolatedInlineBulk.maximumBytes
+    static let requestAttachments = IsolatedAttachmentCount(surfaces: 0 ... 2)
+    static let replyAttachments = IsolatedAttachmentCount(surfaces: 1)
     static func alignedRow(width: Int) -> Int { width * 4 }
     public static func image(_ surface: DocumentSurface, colorSpace: PlatformColorSpace = .sRGB) -> PlatformImage? { validSurface(surface) ? surface.image(colorSpace: colorSpace) : nil }
 }
