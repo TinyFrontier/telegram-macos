@@ -140,6 +140,55 @@ final class DocumentProcessTests: XCTestCase {
         }
     }
 
+    private func page(_ client: DocumentClient, _ source: String) -> DocumentPreparedMarkdown? {
+        answer { client.importPreparedMarkdown(data: Data(source.utf8), completion: $0) }
+    }
+
+    private static let page = "# Title\n\nText **bold** $x^2$ [site](<https://пример.рф/ё?q=a b>)\n\n$$\n\\frac{a}{b}\n$$\n\n| a |\n|--:|\n| $\\text{цена}$ |\n\n<b>raw</b>"
+
+    private func pictures(_ page: DocumentPreparedMarkdown) -> [String: Bool] {
+        Dictionary(uniqueKeysWithValues: page.formulas.map { ($0.latex, $0.image?.data.contains { $0 != 0 } == true) })
+    }
+
+    func testTheClientReadsMarkdownPagesWithFormulasThroughBothPrograms() throws {
+        for helper in [IsolatedHelper.document, .documentFast] {
+            let page = try XCTUnwrap(page(client(service(helper)), Self.page))
+            XCTAssertTrue(page.markdown.text.hasPrefix("TitleText bold TGMDMATH"), page.markdown.text)
+            XCTAssertEqual(page.markdown.runs.compactMap(\.link), ["https://xn--e1afmkfd.xn--p1ai/%D1%91?q=a%20b"])
+            XCTAssertEqual(page.markdown.runs.compactMap { $0.components.first { $0.kind == 8 }?.columns.first }, [2, 2])
+            XCTAssertEqual(pictures(page), ["x^2": true, "\\frac{a}{b}": true, "\\text{цена}": false])
+            XCTAssertEqual(page.formulas.first { $0.block }?.latex, "\\frac{a}{b}")
+            XCTAssertEqual(running(helper).count, 1)
+        }
+    }
+
+    func testFormulasGoWithoutPicturesWhenTheFontIsMissing() throws {
+        let name = IsolatedHelper.documentFast.name
+        try FileManager.default.copyItem(at: Self.programs.appendingPathComponent(name), to: scratch.appendingPathComponent(name))
+        let service = Platform.headless(isolatedHelpers: ProcessIsolatedBackend(directory: scratch)).isolatedService(.documentFast)
+        let page = try XCTUnwrap(page(client(service), Self.page))
+        XCTAssertEqual(pictures(page), ["x^2": false, "\\frac{a}{b}": false, "\\text{цена}": false])
+        XCTAssertEqual(running().count, 1)
+    }
+
+    func testHostileMarkdownPagesLeaveTheHelperRunning() throws {
+        let service = service(), client = client(service)
+        XCTAssertNotNil(page(client, "first"))
+        let first = running()
+        for source in [String(repeating: "- ", count: 200) + "a", String(repeating: "a\n\n", count: 30_000), String(repeating: "a", count: 40_000)] {
+            XCTAssertEqual(try outcome(service, DocumentRequest(.text(.preparedMarkdown, nil), data: Data(source.utf8))), .failure(.rejected(.malformedInput)))
+            XCTAssertNil(page(client, source))
+        }
+        for unit in ["[a](", "**a *b ", "<!-- ", "| a ", "> ", "`a``b"] {
+            XCTAssertNotNil(page(client, String(repeating: String(repeating: unit, count: 20) + "\n", count: 200)), unit)
+        }
+        for (open, close) in [("{", "}"), ("\\sqrt{", "}"), ("x^{", "}"), ("\\left(", "\\right)"), ("\\frac{1}{", "}")] {
+            let count = 4_000 / (open + close).utf8.count
+            XCTAssertEqual(page(client, "$$\n" + String(repeating: open, count: count) + String(repeating: close, count: count) + "\n$$")?.formulas.count, 1, open)
+        }
+        XCTAssertEqual(running(), first)
+    }
+
     func testTheSharedClientUsesTheInstalledHelper() throws {
         let previous = Platform.current
         defer { Platform.install(previous) }
@@ -167,7 +216,7 @@ final class DocumentProcessTests: XCTestCase {
         let bytes = Data("%PDF-1.4".utf8), point = CGPoint(x: 0.5, y: 0.5)
         let surface = try XCTUnwrap(DocumentSurface(width: 2, height: 2, bytesPerRow: 8, pixels: Data(count: 16)))
         var requests = [DocumentRequest(.receivedPDF, data: bytes), DocumentRequest(.naturalPDF(page: 0, includeText: true), data: bytes)]
-        requests += [DocumentTextFormat.sanitizedRTF, .sanitizedRTFD, .preparedMarkdown].map { DocumentRequest(.text($0, nil), data: bytes) }
+        requests += [DocumentTextFormat.sanitizedRTF, .sanitizedRTFD].map { DocumentRequest(.text($0, nil), data: bytes) }
         requests += [DocumentNativeKind.phone, .favicon, .wallpaper, .sizedImage, .preparedSVG, .boundedImage].map { DocumentRequest(.native($0), data: bytes) }
         requests += [DocumentRequest(.recognize(.text, reportsProgress: false), surface: surface), DocumentRequest(.liftSubject(point), data: bytes, surface: surface)]
         for helper in IsolatedHelper.documentHelpers {
