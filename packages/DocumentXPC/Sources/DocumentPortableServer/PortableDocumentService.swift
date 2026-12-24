@@ -29,13 +29,8 @@ public enum PortableDocumentService {
 
     private static func preparedMarkdown(_ data: Data) -> Data? {
         guard let source = markdownPreparedSource(data: data), let markdown = DocumentMarkdownReader.read(source.text) else { return nil }
-        var formulas: [DocumentPreparedMarkdown.Formula] = [], remainingBytes = DocumentPreparedMarkdown.maximumImageBytes
-        for formula in source.formulasByPlaceholder.values {
-            let picture = PortableFormulas.picture(formula.latex, isBlock: formula.mode == .block)
-            guard picture?.byteCount ?? 0 <= remainingBytes else { return nil }
-            let raster = picture?.draw()
-            remainingBytes -= raster?.image.data.count ?? 0
-            formulas.append(.init(placeholder: formula.placeholder, latex: formula.latex, block: formula.mode == .block, raster: raster))
+        let formulas = source.formulasByPlaceholder.values.map {
+            DocumentPreparedMarkdown.Formula(placeholder: $0.placeholder, latex: $0.latex, block: $0.mode == .block, raster: PortableFormulas.draw($0.latex, isBlock: $0.mode == .block))
         }
         return DocumentWire.encode(DocumentPreparedMarkdown(markdown: markdown, formulas: formulas))
     }

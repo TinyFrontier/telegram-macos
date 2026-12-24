@@ -4,20 +4,6 @@ import Foundation
 import PlatformServices
 import SwiftMath
 
-struct PortableFormulaPicture {
-    private static let scale: CGFloat = 2
-
-    let formula: MTMathRenderedFormula
-
-    var byteCount: Int { Int(ceil(formula.size.width * Self.scale)) * Int(ceil(formula.size.height * Self.scale)) * 4 }
-
-    func draw() -> DocumentFormulaRaster? {
-        guard let picture = formula.drawing.raster(scale: Self.scale, color: PlatformColor(red: 0, green: 0, blue: 0)),
-              let image = DocumentImagePreview(image: picture, size: formula.size) else { return nil }
-        return DocumentFormulaRaster(image: image, fontSize: 20, ascent: Double(formula.ascent), descent: Double(formula.descent))
-    }
-}
-
 enum PortableFormulas {
     private static let fonts = Platform.headless().formulaFonts
     private static let isFontLoaded: Bool = {
@@ -28,10 +14,11 @@ enum PortableFormulas {
 
     static func prepare() { _ = isFontLoaded }
 
-    static func picture(_ latex: String, isBlock: Bool) -> PortableFormulaPicture? {
+    static func draw(_ latex: String, isBlock: Bool) -> DocumentFormulaRaster? {
         guard isFontLoaded, let formula = formula(latex, isBlock: isBlock), formula.size.width <= 2048, formula.size.height <= 1024,
-              hasEveryLetter(formula.drawing) else { return nil }
-        return PortableFormulaPicture(formula: formula)
+              hasEveryLetter(formula.drawing), let picture = formula.drawing.raster(scale: 2, color: PlatformColor(red: 0, green: 0, blue: 0)),
+              let image = DocumentImagePreview(image: picture, size: formula.size) else { return nil }
+        return DocumentFormulaRaster(image: image, fontSize: 20, ascent: Double(formula.ascent), descent: Double(formula.descent))
     }
 
     private static func formula(_ latex: String, isBlock: Bool) -> MTMathRenderedFormula? {
