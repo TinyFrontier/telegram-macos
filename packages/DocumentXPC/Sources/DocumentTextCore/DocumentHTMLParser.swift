@@ -26,29 +26,13 @@ public enum DocumentHTMLParser {
     }()
     private static let rowParts: Set<String> = ["td", "th", "tr"]
     private static let tableParts: Set<String> = ["td", "th", "tr", "thead", "tbody", "tfoot"]
-    private static let containers: Set<String> = ["table", "thead", "tbody", "tfoot", "tr", "ul", "ol"]
     private static let weights = ["normal": 400, "lighter": 400, "bold": 700, "bolder": 700]
-    private static let slants = ["normal": false, "italic": true, "oblique": true]
-    private static let widths: Set<String> = [
-        "normal", "small-caps", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded",
-    ]
-    private static let sizes: Set<String> = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "smaller", "larger"]
-    private static let units: Set<String> = ["", "%", "px", "pt", "pc", "em", "rem", "ex", "ch", "in", "cm", "mm", "q", "vw", "vh", "vmin", "vmax"]
-    private static let plainFonts: Set<String> = ["initial", "caption", "icon", "menu", "message-box", "small-caption", "status-bar"]
-    private static let whiteSpaces = [
-        "pre": true, "pre-wrap": true, "pre-line": true, "preserve": true, "preserve nowrap": true, "preserve-breaks": true,
-        "normal": false, "nowrap": false, "initial": false, "collapse": false, "break-spaces": false,
-    ]
     private static let commentStart = Array("<!--".utf8)
     private static let doubleDash = Array("--".utf8)
     private static let dashClose = Array("->".utf8)
     private static let bangClose = Array("!>".utf8)
     private static let hrefBytes = Array("href".utf8)
     private static let styleBytes = Array("style".utf8)
-    private static let properties: Set<String> = [
-        "display", "font", "font-weight", "font-style", "text-decoration", "text-decoration-line", "white-space", "white-space-collapse",
-    ]
-    private static let hiddenBytes = Array("hidden".utf8)
 
     public static func importText(data: Data, sanitized: Bool) -> DocumentAttributedText? {
         guard !data.isEmpty, data.count <= (sanitized ? DocumentTextPolicy.maximumInputBytes : DocumentLimits.maximumRichTextBytes) else { return nil }
@@ -85,29 +69,10 @@ public enum DocumentHTMLParser {
         var name: String
         var style: Style
         var hasCell = false
-        var start = 0
-    }
-
-    private struct Declaration {
-        let property: String
-        let values: [String]
-    }
-
-    private struct Tag {
-        let name: String
-        let traits: Traits
-        let closing: Bool
-        var end: Int
-        var href: String?
-        var css: [Declaration] = []
-        var isHidden = false
     }
 
     private static func parse(_ html: String, sanitized: Bool) -> DocumentAttributedText? {
-        let source = Array(html.utf8)
-        let bytes = !source.contains(0x0D) ? source : source.indices.compactMap {
-            source[$0] != 0x0D ? source[$0] : $0 + 1 < source.count && source[$0 + 1] == 0x0A ? nil : 0x0A
-        }
+        let bytes = Array(html.utf8)
         let textLimit = sanitized ? DocumentTextPolicy.maximumTextUnits : DocumentLimits.maximumTextUnits
         let runLimit = sanitized ? DocumentTextPolicy.maximumRuns : DocumentLimits.maximumRuns
         var index = 0
@@ -124,8 +89,6 @@ public enum DocumentHTMLParser {
         var space: Style?
         var wrote = false
         var closer = true
-        var softEnd = -1
-        var hiddenDepth = Int.max
 
         func emit(_ runStyle: Style? = nil) -> Bool {
             let length = utf16 - runStart
@@ -138,14 +101,9 @@ public enum DocumentHTMLParser {
         }
 
         func append(_ run: ArraySlice<UInt8>) -> Bool {
-            guard hiddenDepth == .max else { return true }
-            var run = run
-            if style.pre, run.first == UInt8(ascii: "\n") {
-                if space == nil, softEnd == text.count { run = run.dropFirst() }
+            if style.pre {
                 space = nil
-                softEnd = -1
-            }
-            if let spaced = space {
+            } else if let spaced = space {
                 text.append(UInt8(ascii: " "))
                 utf16 += 1
                 space = nil
@@ -158,7 +116,6 @@ public enum DocumentHTMLParser {
         }
 
         func appendSpace() {
-            guard hiddenDepth == .max else { return }
             guard wrote, text.last != UInt8(ascii: "\n"), text.last != UInt8(ascii: "\t") else {
                 space = nil
                 return
@@ -185,7 +142,6 @@ public enum DocumentHTMLParser {
                 text.append(UInt8(ascii: "\n"))
                 utf16 += 1
                 wrote = true
-                softEnd = text.count
             }
             return utf16 <= textLimit
         }
@@ -269,66 +225,91 @@ public enum DocumentHTMLParser {
             return String(decoding: result, as: UTF8.self)
         }
 
-        func readAttributes(_ tag: inout Tag) -> Bool {
+        func attributes(in body: ArraySlice<UInt8>, wantHref: Bool) -> (href: String?, css: String?) {
+            var href: String?
             var css: String?
-            var isHidden: Bool?
-            var isShort = true
-            var cursor = tag.end
-            func take(_ isPart: (UInt8) -> Bool) -> ArraySlice<UInt8> {
-                let start = cursor
-                while cursor < bytes.count, isPart(bytes[cursor]) { cursor += 1 }
-                return bytes[start ..< cursor]
-            }
-            func isKey(_ key: ArraySlice<UInt8>, _ name: [UInt8]) -> Bool {
-                key.count == name.count && zip(key, name).allSatisfy { lower($0) == $1 }
-            }
-            while true {
-                _ = take { isSpace($0) || $0 == UInt8(ascii: "/") }
-                guard cursor < bytes.count else { return false }
-                if bytes[cursor] == UInt8(ascii: ">") { break }
-                let start = cursor
-                cursor += 1
-                _ = take { !isSpace($0) && $0 != UInt8(ascii: "/") && $0 != UInt8(ascii: ">") && $0 != UInt8(ascii: "=") }
-                let key = bytes[start ..< cursor]
-                isShort = isShort && key.count <= 64
-                _ = take(isSpace)
-                var value = bytes[cursor ..< cursor]
-                if cursor < bytes.count, bytes[cursor] == UInt8(ascii: "=") {
-                    cursor += 1
-                    _ = take(isSpace)
-                    guard cursor < bytes.count else { return false }
-                    let quote = bytes[cursor]
-                    if quote == UInt8(ascii: "\"") || quote == UInt8(ascii: "'") {
-                        guard let end = findByte(quote, from: cursor + 1) else { return false }
-                        value = bytes[cursor + 1 ..< end]
-                        cursor = end + 1
-                    } else {
-                        value = take { !isSpace($0) && $0 != UInt8(ascii: ">") }
+            var cursor = body.startIndex
+            while cursor < body.endIndex {
+                while cursor < body.endIndex, isSpace(body[cursor]) { cursor += 1 }
+                guard cursor < body.endIndex else { break }
+                var keyCount = 0
+                var isHref = wantHref && href == nil
+                var isStyle = css == nil
+                while cursor < body.endIndex, isName(body[cursor]) {
+                    guard keyCount < 64 else { return (href, css) }
+                    let folded = lower(body[cursor])
+                    if isHref, keyCount >= 4 || folded != hrefBytes[keyCount] {
+                        isHref = false
                     }
-                    isShort = isShort && (value.count <= 8192 || value.lazy.filter { $0 & 0xC0 != 0x80 }.count <= 8192)
+                    if isStyle, keyCount >= 5 || folded != styleBytes[keyCount] {
+                        isStyle = false
+                    }
+                    keyCount += 1
+                    cursor += 1
                 }
-                guard isShort else { continue }
-                if tag.href == nil, tag.name == "a", isKey(key, hrefBytes) {
-                    tag.href = decode(value)
-                } else if css == nil, isKey(key, styleBytes) {
+                if keyCount == 0 {
+                    cursor += 1
+                    continue
+                }
+                isHref = isHref && keyCount == 4
+                isStyle = isStyle && keyCount == 5
+                while cursor < body.endIndex, isSpace(body[cursor]) { cursor += 1 }
+                var value = body[cursor ..< cursor]
+                if cursor < body.endIndex, body[cursor] == UInt8(ascii: "=") {
+                    cursor += 1
+                    while cursor < body.endIndex, isSpace(body[cursor]) { cursor += 1 }
+                    if cursor < body.endIndex, body[cursor] == UInt8(ascii: "\"") || body[cursor] == UInt8(ascii: "'") {
+                        let quote = body[cursor]
+                        cursor += 1
+                        value = body[cursor...].prefix { $0 != quote }
+                        cursor = min(value.endIndex + 1, body.endIndex)
+                    } else {
+                        value = body[cursor...].prefix { !isSpace($0) }
+                        cursor = value.endIndex
+                    }
+                    guard value.count <= 8192 || value.lazy.filter({ $0 & 0xC0 != 0x80 }).count <= 8192 else { return (href, css) }
+                }
+                if isHref {
+                    href = decode(value)
+                    if css != nil { return (href, css) }
+                } else if isStyle {
                     css = decode(value)
-                } else if isHidden == nil, isKey(key, hiddenBytes) {
-                    isHidden = decode(value).lowercased() != "until-found"
+                    if !wantHref || href != nil { return (href, css) }
                 }
             }
-            tag.end = cursor + 1
-            if let css { tag.css = declarations(css) }
-            tag.isHidden = tag.css.last { $0.property == "display" }.map { $0.values.first == "none" } ?? isHidden ?? false
-            return true
+            return (href, css)
         }
 
-        func tag(at position: Int) -> Tag? {
+        func tag(at position: Int) -> (name: String, traits: Traits, closing: Bool, href: String?, css: String?, end: Int)? {
             guard closer, position < bytes.count, bytes[position] == UInt8(ascii: "<") else { return nil }
             let closing = position + 1 < bytes.count && bytes[position + 1] == UInt8(ascii: "/")
             guard let parsed = name(at: position + (closing ? 2 : 1)) else { return nil }
-            var tag = Tag(name: parsed.name, traits: traits[parsed.name] ?? [], closing: closing, end: parsed.end)
-            closer = readAttributes(&tag)
-            return closer ? tag : nil
+            var cursor = parsed.end
+            var quoted: UInt8?
+            while cursor < bytes.count {
+                let byte = bytes[cursor]
+                if let quote = quoted {
+                    if byte == quote { quoted = nil }
+                    cursor += 1
+                    continue
+                }
+                if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
+                    quoted = byte
+                    cursor += 1
+                    continue
+                }
+                if byte == UInt8(ascii: ">") {
+                    if closing {
+                        return (parsed.name, traits[parsed.name] ?? [], true, nil, nil, cursor + 1)
+                    }
+                    let inner = bytes[parsed.end ..< cursor]
+                    let parsedAttrs = attributes(in: inner, wantHref: parsed.name == "a")
+                    return (parsed.name, traits[parsed.name] ?? [], false, parsedAttrs.href, parsedAttrs.css, cursor + 1)
+                }
+                cursor += 1
+            }
+            closer = false
+            return nil
         }
 
         func closing(_ name: String, from position: Int) -> Int {
@@ -386,53 +367,17 @@ public enum DocumentHTMLParser {
             return isPlain ? String(name) : name.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        func declarations(_ css: String) -> [Declaration] {
-            var normal: [Declaration] = []
-            var important: [Declaration] = []
+        func restyle(_ css: String) {
+            let outer = stack.last?.style ?? Style()
             for declaration in css.lowercased().split(separator: ";") {
                 let parts = declaration.split(separator: ":", maxSplits: 1)
-                guard parts.count == 2, case let name = property(parts[0]), properties.contains(name) else { continue }
-                let value = parts[1].prefix { $0 != "!" }
-                let result = Declaration(property: name, values: value.split(whereSeparator: \.isWhitespace).map(String.init))
-                if value.endIndex == parts[1].endIndex { normal.append(result) } else { important.append(result) }
-            }
-            return normal + important
-        }
-
-        func font(_ values: [String], outer: Style) -> (bold: Bool, italic: Bool)? {
-            if values.count == 1 {
-                if values[0] == "inherit" || values[0] == "unset" { return (outer.bold, outer.italic) }
-                return plainFonts.contains(values[0]) ? (false, false) : nil
-            }
-            let words = values.prefix { weights[$0] != nil || slants[$0] != nil || widths.contains($0) || (1 ... 1000).contains(Int($0) ?? 0) }
-            let special = words.filter { $0 != "normal" }
-            let heavy = special.compactMap { weights[$0] ?? Int($0) }
-            let slanted = special.filter { slants[$0] != nil }
-            guard words.count <= 4, heavy.count <= 1, slanted.count <= 1 else { return nil }
-            let tail = values.dropFirst(words.count).joined(separator: " ")
-            let size = tail.prefix { $0 != " " && $0 != "/" }
-            let unit = size.drop { $0.isNumber || $0 == "." }
-            guard sizes.contains(String(size)) || unit.count < size.count && units.contains(String(unit)) else { return nil }
-            var family = tail.dropFirst(size.count).drop { $0 == " " }
-            if family.first == "/" { family = family.dropFirst().drop { $0 == " " }.drop { $0 != " " }.dropFirst() }
-            guard let first = family.first, !first.isNumber, !family.contains("var(") else { return nil }
-            return (heavy.contains { $0 >= 600 }, !slanted.isEmpty)
-        }
-
-        func restyle(_ css: [Declaration]) {
-            let outer = stack.last?.style ?? Style()
-            for declaration in css {
-                let values = declaration.values
-                switch declaration.property {
-                case "font":
-                    if let font = font(values, outer: outer) { (style.bold, style.italic) = font }
+                guard parts.count == 2 else { continue }
+                let values = parts[1].split { $0.isWhitespace || $0 == "!" }.map(String.init)
+                switch property(parts[0]) {
                 case "font-weight":
                     if let weight = values.first.flatMap({ weights[$0] ?? Int($0) }) { style.bold = weight >= 600 }
                 case "font-style":
-                    if let slant = values.first.flatMap({ slants[$0] }) { style.italic = slant }
-                case "white-space", "white-space-collapse":
-                    let value = values.joined(separator: " ")
-                    style.pre = value == "inherit" || value == "unset" ? outer.pre : whiteSpaces[value] ?? style.pre
+                    if let value = values.first, ["normal", "italic", "oblique"].contains(value) { style.italic = value != "normal" }
                 case "text-decoration", "text-decoration-line":
                     style.underline = values.contains("underline") ? 1 : outer.underline
                     style.strikethrough = values.contains("line-through") ? 1 : outer.strikethrough
@@ -441,54 +386,43 @@ public enum DocumentHTMLParser {
             }
         }
 
-        func open(_ tag: Tag) -> Bool {
-            guard emit() else { return false }
-            stack.append(Frame(name: tag.name, style: style, start: text.count))
-            if tag.isHidden { hiddenDepth = min(hiddenDepth, stack.count) }
-            switch tag.name {
-            case _ where !tag.traits.contains(.styling): break
-            case "b", "strong": style.bold = true
-            case "i", "em", "cite", "var": style.italic = true
-            case "u", "ins": style.underline = 1
-            case "s", "strike", "del": style.strikethrough = 1
-            case "pre": style.pre = true
-            case "a":
-                if let href = tag.href {
-                    style.link = sanitized ? DocumentTextPolicy.safeLink(href) : (href.utf8.count <= 8192 ? href : nil)
+        func apply(_ name: String, _ traits: Traits = [], href: String?, css: String? = nil, opening: Bool) -> Bool {
+            if opening {
+                guard emit() else { return false }
+                stack.append(Frame(name: name, style: style))
+                switch name {
+                case _ where !traits.contains(.styling): break
+                case "b", "strong": style.bold = true
+                case "i", "em", "cite", "var": style.italic = true
+                case "u", "ins": style.underline = 1
+                case "s", "strike", "del": style.strikethrough = 1
+                case "pre": style.pre = true
+                case "a":
+                    if let href {
+                        style.link = sanitized ? DocumentTextPolicy.safeLink(href) : (href.utf8.count <= 8192 ? href : nil)
+                    }
+                default: break
                 }
-            default: break
+                if let css { restyle(css) }
+            } else if let match = stack.lastIndex(where: { $0.name == name }) {
+                guard emit() else { return false }
+                while stack.count > match {
+                    let frame = stack.removeLast()
+                    style = frame.style
+                    depth = max(0, depth - 1)
+                }
             }
-            if !tag.css.isEmpty { restyle(tag.css) }
-            return true
-        }
-
-        func close(_ name: String, _ traits: Traits = []) -> Bool {
-            guard let match = stack.lastIndex(where: { $0.name == name }) else {
-                return hiddenDepth != .max || !traits.contains(.breaking) || newline()
-            }
-            if match < hiddenDepth - 1, traits.contains(.breaking) {
-                let isEmpty = (style.pre || name == "pre") && stack[match].start == text.count
-                wrote = wrote || isEmpty
-                guard newline(always: isEmpty) else { return false }
-            }
-            guard emit() else { return false }
-            while stack.count > match {
-                let frame = stack.removeLast()
-                style = frame.style
-                depth = max(0, depth - 1)
-            }
-            if match < hiddenDepth { hiddenDepth = .max }
             return true
         }
 
         func closeOpen(_ closes: (String) -> Bool) -> Bool {
             while let top = stack.last, closes(top.name) {
-                guard close(top.name) else { return false }
+                guard apply(top.name, href: nil, opening: false) else { return false }
             }
             return true
         }
 
-        func prepare(_ name: String, _ traits: Traits, isHidden: Bool) -> Bool {
+        func prepare(_ name: String, _ traits: Traits) -> Bool {
             if traits.contains(.breaking), name != "br", name != "hr" {
                 guard closeOpen({ $0 == "p" }) else { return false }
             }
@@ -498,7 +432,6 @@ public enum DocumentHTMLParser {
             case "dt", "dd": return closeOpen { $0 == "dt" || $0 == "dd" }
             case "td", "th":
                 guard closeOpen({ $0 == "td" || $0 == "th" }) else { return false }
-                guard hiddenDepth == .max, !isHidden else { return true }
                 guard let row = stack.lastIndex(where: { $0.name == "tr" || $0.name == "table" }) else { return true }
                 space = nil
                 if stack[row].hasCell {
@@ -538,39 +471,39 @@ public enum DocumentHTMLParser {
                     }
                     if parsed.traits.contains(.dropped) { continue }
                     if parsed.name == "br" {
-                        if parsed.isHidden || hiddenDepth != .max { continue }
                         guard newline(always: true) else { return nil }
                         continue
                     }
                     if parsed.closing {
                         if parsed.traits.contains(.void) { continue }
-                        guard close(parsed.name, parsed.traits) else { return nil }
+                        if parsed.traits.contains(.breaking) {
+                            guard newline() else { return nil }
+                        }
+                        guard apply(parsed.name, href: nil, opening: false) else { return nil }
                         continue
                     }
-                    guard prepare(parsed.name, parsed.traits, isHidden: parsed.isHidden) else { return nil }
-                    if parsed.traits.contains(.breaking), !parsed.isHidden, hiddenDepth == .max {
+                    guard prepare(parsed.name, parsed.traits) else { return nil }
+                    if parsed.traits.contains(.breaking) {
                         guard newline() else { return nil }
                     }
                     if !parsed.traits.contains(.void) {
                         depth += 1
                         guard depth <= maximumNesting else { return nil }
-                        guard open(parsed) else { return nil }
-                        if parsed.name == "pre", index < bytes.count, bytes[index] == UInt8(ascii: "\n") { index += 1 }
+                        guard apply(parsed.name, parsed.traits, href: parsed.href, css: parsed.css, opening: true) else { return nil }
                     }
                     continue
                 }
             }
-            let isPre = style.pre && stack.last.map { containers.contains($0.name) } != true
             if byte == UInt8(ascii: "&"), let value = DocumentHTMLReference.decode(bytes, at: index, inAttribute: false) {
                 index = value.end
-                if !isPre, value.value.isASCII, isSpace(UInt8(value.value.value)) {
+                if !style.pre, value.value.isASCII, isSpace(UInt8(value.value.value)) {
                     appendSpace()
                 } else {
                     guard append(Array(String(value.value).utf8)[...]) else { return nil }
                 }
                 continue
             }
-            if !isPre, isSpace(byte) {
+            if !style.pre, isSpace(byte) {
                 appendSpace()
                 index += 1
                 continue
@@ -578,14 +511,6 @@ public enum DocumentHTMLParser {
             let end = textEnd(from: index + 1)
             guard append(bytes[index ..< end]) else { return nil }
             index = end
-        }
-        if text.last == UInt8(ascii: " ") {
-            text.removeLast()
-            utf16 -= 1
-            if runStart > utf16 {
-                runs[runs.count - 1].length -= 1
-                if runs[runs.count - 1].length == 0 { runs.removeLast() }
-            }
         }
         let output = String(decoding: text, as: UTF8.self)
         if !output.isEmpty, runStart < utf16 {
