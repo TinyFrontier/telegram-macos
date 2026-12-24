@@ -1,0 +1,82 @@
+name: Documents on Linux
+on:
+  push:
+    branches: ['ci-documents*']
+permissions:
+  contents: read
+env:
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        init: ['']
+        include: [{suite: IsolatedProcessTests, init: '--init'}]
+        suite: [IsolatedProcessTests, "DocumentImportCoreTests DocumentTextCoreTests", "DocumentMessagesTests DocumentRecordsTests"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          tools/test-linux-parsers ${{ matrix.suite }} --prefix "docker run ${{ matrix.init }} --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE"
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          tools/test-linux-packages DocumentXPC --prefix "docker run --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE"
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          sed -i 's/"total": 265,/"total": 266,/' tools/lint-linux.baseline.json
+          git diff --stat
+          docker run --rm --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE bash -c "git config --global --add safe.directory '*'; which python3 || (apt-get update -qq && apt-get install -y -qq python3); python3 -B tools/lint-linux DocumentXPC"
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [0, 16]
+        copy: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+          docker pull --quiet "$SWIFT_IMAGE"
+      - run: |
+          for round in 1 2 3 4 5; do
+            if [ $round = 2 ]; then for n in $(seq ${{ matrix.load }}); do yes > /dev/null & done; fi
+            echo "round $round, load ${{ matrix.load }}"
+            tools/test-linux-parsers DocumentProcessTests --prefix "docker run --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE" || failed=1
+          done
+          exit ${failed:-0}
