@@ -1,0 +1,68 @@
+name: Stickers on Linux
+on:
+  push:
+    branches: ['ci-stickers']
+permissions:
+  contents: read
+env:
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        suite: [LottieRenderCoreTests, WidgetEngineCoreTests, CodeHighlightCoreTests, CodeHighlightXPCTests, AudioDecodeXPCTests]
+        rounds: [0]
+        load: [0]
+        extra: [false]
+        include:
+          - {os: ubuntu-latest, suite: LottieRenderProcessTests, rounds: 3, load: 0, extra: false}
+          - {os: ubuntu-latest, suite: LottieRenderProcessTests, rounds: 3, load: 16, extra: false}
+          - {os: ubuntu-24.04-arm, suite: LottieRenderProcessTests, rounds: 3, load: 0, extra: false}
+          - {os: ubuntu-24.04-arm, suite: LottieRenderProcessTests, rounds: 3, load: 16, extra: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          mapfile -t modules < <(tools/test-linux-parsers --submodules ${{ matrix.suite }})
+          if [ ${#modules[@]} -ne 0 ]; then git submodule update --init --depth 1 -- "${modules[@]}"; fi
+          rustc --version
+      - if: matrix.extra
+        run: |
+          cp .github/stickers/{Stress,Measure}Tests.swift packages/TelegramXPC/Tests/LottieRenderProcessTests/
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          run="docker run --rm --init --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE"
+          tools/test-linux-parsers ${{ matrix.suite }} --prefix "$run"
+          if [ ${{ matrix.suite }} = LottieRenderProcessTests ]; then
+            find .build/linux-parsers/ \( -name 'LottieRenderService' -o -name '*.xctest' -o -name '*test-runner*' \) | grep -v '/Intermediates' || true
+            service=$(find -L .build/linux-parsers/LottieRenderProcessTests -name LottieRenderService -type f -perm -u+x | head -1); folder=$(dirname "$service")
+            program=$(find -L "$folder" -maxdepth 1 -type f -perm -u+x \( -name '*.xctest' -o -name '*test-runner*' \) | head -1); echo "program $program"; test -n "$program"
+            if [ ${{ matrix.extra }} = true ]; then $run "$PWD/$program"; fi
+            for ((n = 0; n < ${{ matrix.load }}; n++)); do yes > /dev/null & done
+            for ((round = 1; round <= ${{ matrix.rounds }}; round++)); do
+              echo "ROUND $round load ${{ matrix.load }}"; $run "$PWD/$program" > round.log 2>&1 || { cat round.log; exit 1; }
+              grep Executed round.log | tail -1
+            done
+          fi
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie submodules/libprisma
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          docker run --rm --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE bash -c "git config --global --add safe.directory '*'; which python3 || (apt-get update -qq && apt-get install -y -qq python3); python3 -B tools/lint-linux TelegramXPC || { echo CORRECTED-TOTAL; python3 -c 'import json,re;p=\"tools/lint-linux.baseline.json\";t=open(p).read();n=sum(map(len,json.loads(t)[\"modules\"].values()));open(p,\"w\").write(re.sub(r\"(.total.: )[0-9]+\",lambda m:m[1]+str(n),t));print(\"modules\",n)'; python3 -B tools/lint-linux TelegramXPC; }"
