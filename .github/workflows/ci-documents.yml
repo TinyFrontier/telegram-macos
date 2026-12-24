@@ -1,0 +1,30 @@
+name: Documents on Linux
+on:
+  push:
+    branches: ['ci-documents*']
+permissions:
+  contents: read
+env:
+  SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        init: ['', '--init']
+        round: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          true
+      - run: |
+          docker pull --quiet "$SWIFT_IMAGE"
+          tools/test-linux-parsers IsolatedProcessTests --prefix "docker run ${{ matrix.init }} --rm --network none --user $(id -u):$(id -g) --env HOME=/tmp --volume $PWD:$PWD --workdir $PWD $SWIFT_IMAGE"
