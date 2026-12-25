@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [PrivateCallScreen, EntertainmentUI, NewsUI, PollResultsUI, HostedRows, FeatureNavigation, TelegramHelpers, TelegramTheme, TelegramCallsCore, OnDeviceSpeech]
+        package: [PrivateCallScreen, StarsUI, EntertainmentUI, NewsUI, PollResultsUI, HostedRows, FeatureNavigation, TelegramHelpers, TelegramTheme, TelegramCallsCore, OnDeviceSpeech]
     name: ${{ matrix.package }}
     runs-on: windows-2025
     timeout-minutes: 90
