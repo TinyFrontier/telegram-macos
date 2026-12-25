@@ -54,12 +54,12 @@ jobs:
         run: |
           swift --version
           New-Item -ItemType Directory stub | Out-Null
-          Set-Content stub/empty.c 'int call_engine_stub_unused;'
-          clang -c stub/empty.c -o stub/empty.obj
-          lld-link /lib /out:stub/call_engine.lib stub/empty.obj
+          python -B ci/stub.py stub/stub.c
+          clang -c stub/stub.c -o stub/stub.obj
+          lld-link /lib /out:stub/call_engine.lib stub/stub.obj
           $W = $PWD.Path.Replace('\', '/')
           $env:LOOM_HOST_LIBRARY = "$W/packages/Loom/Devkit/gpui/target/release"
-          $F = $env:X.Split(' ') + @('-Xlinker', "/LIBPATH:$W/stub", '-Xlinker', '/FORCE:UNRESOLVED')
+          $F = $env:X.Split(' ') + @('-Xlinker', "/LIBPATH:$W/stub")
           swift build --build-tests --package-path packages/TelegramHost --scratch-path .build/p @F *> build.log
           $r = $LASTEXITCODE
           Select-String -Path build.log -Pattern 'error:|Assertion failed|Stack dump|While |undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 60
