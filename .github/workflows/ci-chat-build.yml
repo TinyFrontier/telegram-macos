@@ -8,7 +8,7 @@ concurrency:
   group: chat-build
   cancel-in-progress: true
 env:
-  PACKAGES: python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb fonts-dejavu-core cmake
+  PACKAGES: build-essential git cmake python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb fonts-dejavu-core
 jobs:
   build:
     runs-on: ubuntu-latest
