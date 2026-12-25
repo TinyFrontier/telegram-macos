@@ -36,11 +36,13 @@ jobs:
       - name: Sources
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --depth 1 -- packages/Loom
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie third-party/widget-sandbox third-party/twidget
           if (Test-Path submodules/telegram-ios) { Remove-Item -Recurse -Force submodules/telegram-ios }
           git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
           git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
           python -B tools/engine/stage.py $env:E.Replace('\', '/')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          swift package --package-path packages/TelegramHost describe | Select-Object -Last 3
           exit $LASTEXITCODE
       - run: cargo build --release --manifest-path "$env:E/native/Cargo.toml"
       - run: |
