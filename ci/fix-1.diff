@@ -1,0 +1,2455 @@
+diff --git a/submodules/telegram-ios/submodules/MediaPlayer/Sources/MediaPlayerAudioFeatureTap.swift b/submodules/telegram-ios/submodules/MediaPlayer/Sources/MediaPlayerAudioFeatureTap.swift
+new file mode 100644
+index 0000000..c75f65a
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/MediaPlayer/Sources/MediaPlayerAudioFeatureTap.swift
+@@ -0,0 +1,97 @@
++import Foundation
++import SwiftSignalKit
++import AudioFeatureExtraction
++
++/// The player's audio as analysis frames, on demand (the profile's beat analysis; the user's decision of 2026-11-13: the
++/// player hands over what it decodes, no second decode of the file). While nobody listens the renderer only reads a flag.
++/// While someone does, each decoded frame the renderer takes (44.1 kHz, stereo, 16-bit, `canonicalBasicStreamDescription`)
++/// is copied off the renderer's queue to this tap's, where the frames are made, stamped with the stream's time; a jump in
++/// the stream (a seek, the start of a listener) starts the extraction over. The frames come ahead of what is heard: the
++/// renderer takes them as it fills its buffer.
++public final class MediaPlayerAudioFeatureTap {
++    private static let sampleRate: Double = 44100.0
++
++    private let listeners = Atomic<Int>(value: 0)
++    /// Counts the times listening started (from none): the renderer hands the audio it holds to each new start.
++    private let activations = Atomic<Int>(value: 0)
++    private let queue = Queue(name: "MediaPlayerAudioFeatureTap", qos: .utility)
++    private let pipe = ValuePipe<[AudioFeatureFrame]>()
++    /// On `queue`.
++    private var extractor: AudioFeatureExtractor?
++    private var nextSampleIndex: Int64?
++
++    public init() {
++    }
++
++    /// Someone listens: the renderer copies its frames.
++    var isActive: Bool {
++        return self.listeners.with { $0 > 0 }
++    }
++
++    /// The current start of listening (`activations`).
++    var activation: Int {
++        return self.activations.with { $0 }
++    }
++
++    /// From the renderer's queue: a decoded frame's samples (interleaved stereo 16-bit) and its first sample's index.
++    /// `restart`: the stream starts here whatever came before (the renderer's held audio at a new start of listening).
++    func feed(_ data: Data, sampleIndex: Int64, restart: Bool = false) {
++        self.queue.async { [weak self] in
++            guard let self, self.isActive else {
++                return
++            }
++            if self.extractor == nil {
++                self.extractor = AudioFeatureExtractor(sampleRate: MediaPlayerAudioFeatureTap.sampleRate)
++            }
++            guard let extractor = self.extractor else {
++                return
++            }
++            // A frame's index is its pts in the container's timebase, rounded to 44.1 kHz: Matroska's 1 ms rounds by up to
++            // 22 samples. The stream goes on by the samples fed; only a jump over 20 ms (a seek) starts it over (the live
++            // beat review's M1: a 4-sample bound restarted every frame, and nothing came out).
++            let start: Int64
++            if !restart, let next = self.nextSampleIndex, abs(next - sampleIndex) <= 882 {
++                start = next
++            } else {
++                start = sampleIndex
++                extractor.reset(at: Double(sampleIndex) / MediaPlayerAudioFeatureTap.sampleRate)
++            }
++            self.nextSampleIndex = start + Int64(data.count / 4)
++            let frames = data.withUnsafeBytes { raw -> [AudioFeatureFrame] in
++                return extractor.append(int16: raw.bindMemory(to: Int16.self), channels: 2)
++            }
++            if !frames.isEmpty {
++                self.pipe.putNext(frames)
++            }
++        }
++    }
++
++    /// The frames while subscribed (the subscription is what turns the copying on).
++    public var frames: Signal<[AudioFeatureFrame], NoError> {
++        return Signal { [weak self] subscriber in
++            guard let self else {
++                return EmptyDisposable
++            }
++            let wasIdle = self.listeners.modify { $0 + 1 } == 1
++            if wasIdle {
++                let _ = self.activations.modify { $0 + 1 }
++            }
++            let disposable = self.pipe.signal().startStrict(next: { frames in
++                subscriber.putNext(frames)
++            })
++            return ActionDisposable { [weak self] in
++                disposable.dispose()
++                guard let self else {
++                    return
++                }
++                // The last listener leaving: the next start begins a new stream (one of several leaving keeps the others'
++                // going, the live beat review's M4).
++                if self.listeners.modify({ $0 - 1 }) == 0 {
++                    self.queue.async {
++                        self.nextSampleIndex = nil
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBusinessHours.swift b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBusinessHours.swift
+new file mode 100644
+index 0000000..17d3d9a
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileBusinessHours.swift
+@@ -0,0 +1,78 @@
++import CoreGraphics
++import Foundation
++
++/// A span of a business's week, in minutes from Monday 00:00 (`TelegramBusinessHours.WorkingTimeInterval`), `end`
++/// exclusive. A span may run past the week's end (Sunday night into Monday).
++public struct ProfileWeekInterval: Equatable {
++    public var start: Int
++    public var end: Int
++
++    public init(start: Int, end: Int) {
++        self.start = start
++        self.end = end
++    }
++}
++
++public enum ProfileBusinessHoursState: Equatable {
++    case open
++    /// Minutes until the next opening; nil when it never opens.
++    case closed(minutesUntilOpen: Int?)
++}
++
++public let profileMinutesInWeek = 7 * 24 * 60
++
++/// Open or closed at `nowWeekMinute` (computed in the business's time zone, as today's), and when it opens next: the
++/// search wraps past the week's end, so Sunday night finds Monday (today's does not, a bug not ported).
++public func profileBusinessHoursState(intervals: [ProfileWeekInterval], nowWeekMinute: Int) -> ProfileBusinessHoursState {
++    let week = profileMinutesInWeek
++    let now = ((nowWeekMinute % week) + week) % week
++    for interval in intervals {
++        // A span past the week's end also covers the week's start.
++        if (interval.start <= now && now < interval.end) || (interval.start <= now + week && now + week < interval.end) {
++            return .open
++        }
++    }
++    var next: Int?
++    for interval in intervals {
++        let start = ((interval.start % week) + week) % week
++        var distance = (start - now + week) % week
++        if distance == 0 {
++            distance = week
++        }
++        if next == nil || distance < next! {
++            next = distance
++        }
++    }
++    return .closed(minutesUntilOpen: next)
++}
++
++/// The six other days, from tomorrow (Monday = 0), as today's expanded list.
++public func profileBusinessDaysAfterToday(todayIndex: Int) -> [Int] {
++    return (1 ..< 7).map { (todayIndex + $0) % 7 }
++}
++
++/// The location row's map side (today's `ItemListAddressItem`): it follows the address's height, between 66 and 90.
++public func profileLocationMapSide(textHeight: CGFloat) -> CGFloat {
++    return min(90.0, max(66.0, textHeight + 39.0 - 18.0))
++}
++
++/// The business's week now, in its own zone: the day (Monday = 0) and the minute from Monday 00:00.
++public func profileBusinessWeekNow(zone: TimeZone, date: Date) -> (dayIndex: Int, weekMinute: Int) {
++    var calendar = Calendar(identifier: .gregorian)
++    calendar.timeZone = zone
++    let weekday = calendar.component(.weekday, from: date)
++    let dayIndex = weekday == 1 ? 6 : weekday - 2
++    let weekMinute = dayIndex * 24 * 60 + calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
++    return (dayIndex, weekMinute)
++}
++
++/// How far the phone's clock is ahead of the business's at `date`, in minutes (today's `displayLocalTimezone` shift).
++public func profileTimezoneOffsetMinutes(businessZone: TimeZone, deviceZone: TimeZone, date: Date) -> Int {
++    return (deviceZone.secondsFromGMT(for: date) - businessZone.secondsFromGMT(for: date)) / 60
++}
++
++/// A minute of the day shifted by `offset`, wrapped into the day (today's `clipMinutes`).
++public func profileDayMinute(_ minute: Int, shiftedBy offset: Int) -> Int {
++    let day = 24 * 60
++    return ((minute + offset) % day + day) % day
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileGiftSparkles.swift b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileGiftSparkles.swift
+new file mode 100644
+index 0000000..7b22fa6
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileGiftSparkles.swift
+@@ -0,0 +1,188 @@
++import Foundation
++import CoreGraphics
++
++/// The gift's symbol repeated in its drop, a snow globe (slice 8a, F §6.5): the stars drift on a slow flow, turn and
++/// twinkle; shaken, they swirl up and settle slowly. The prototype's `Gifts/Sparkles.swift`, ported line for line, stepped
++/// with the clock's interval. Positions are in drop radii from its middle.
++public final class ProfileGiftSparkles {
++    public struct Star: Equatable {
++        public var position: CGPoint
++        var velocity: CGVector
++        /// In drop radii.
++        var size: Double
++        var phase: Double
++        var tilt: Double
++        var spin: Double
++        var rate: Double
++        /// In front of the gift, or behind it.
++        public var front: Bool
++        var weight: Double
++        /// Stays in a held drop: half as many stars there, each three times as large.
++        public var keep: Bool
++    }
++
++    public private(set) var stars: [Star]
++
++    private var lastCenter: CGPoint?
++    private var velocity = CGVector.zero
++    private var acceleration = CGVector.zero
++    /// How stirred the globe is: shaking raises it, it settles by itself.
++    public private(set) var stir = 0.0
++    /// The stars keep this far from the wall.
++    private let wall = 0.78
++
++    public init(count: Int = 16, seed: UInt64 = 7) {
++        var rng = seed
++        func random() -> Double {
++            rng = rng &* 6364136223846793005 &+ 1442695040888963407
++            return Double(rng >> 11) / Double(UInt64(1) << 53)
++        }
++        self.stars = (0 ..< count).map { i in
++            let angle = random() * 2.0 * .pi
++            let r = 0.15 + 0.62 * sqrt(random())
++            let big = random() < 0.3
++            return Star(
++                position: CGPoint(x: cos(angle) * r, y: sin(angle) * r),
++                velocity: .zero,
++                size: big ? 0.085 + 0.03 * random() : 0.055 + 0.025 * random(),
++                phase: random() * 2.0 * .pi,
++                tilt: (random() - 0.5) * 0.9,
++                spin: (random() - 0.5) * 0.5,
++                rate: 0.5 + 0.5 * random(),
++                front: i % 3 != 0,
++                weight: big ? 1.3 : 0.9,
++                keep: i % 2 == 0
++            )
++        }
++    }
++
++    /// `grow`: how large the drop is (which stars are out and how much room each needs); `kick`: a beat stirs the globe.
++    public func step(dt rawDt: Double, center: CGPoint, radius: CGFloat, grow: Double = 0.0, kick: Double = 0.0) {
++        let dt = min(max(rawDt, 0.0), 1.0 / 30.0)
++        defer {
++            self.lastCenter = center
++        }
++        guard dt > 0.0, let lastCenter = self.lastCenter, radius > 1.0 else {
++            return
++        }
++
++        // The drop's velocity and acceleration, smoothed over frames.
++        let raw = CGVector(dx: (center.x - lastCenter.x) / CGFloat(dt), dy: (center.y - lastCenter.y) / CGFloat(dt))
++        let previous = self.velocity
++        let kv = CGFloat(1.0 - exp(-dt / 0.03))
++        self.velocity.dx += (raw.dx - self.velocity.dx) * kv
++        self.velocity.dy += (raw.dy - self.velocity.dy) * kv
++        let ka = CGFloat(1.0 - exp(-dt / 0.05))
++        self.acceleration.dx += ((self.velocity.dx - previous.dx) / CGFloat(dt) - self.acceleration.dx) * ka
++        self.acceleration.dy += ((self.velocity.dy - previous.dy) / CGFloat(dt) - self.acceleration.dy) * ka
++
++        // Inertia against the drop's acceleration, in radii.
++        let inertia = 0.9 / Double(radius)
++        let push = CGVector(dx: -Double(self.acceleration.dx) * inertia, dy: -Double(self.acceleration.dy) * inertia)
++        // Shaking stirs the globe; it calms down in about three seconds.
++        let shake = Double(hypot(self.acceleration.dx, self.acceleration.dy)) / Double(radius)
++        self.stir = min(self.stir + shake * dt * 0.08, 1.0)
++        self.stir = max(self.stir, 0.22 * kick)
++        self.stir *= exp(-dt / 1.6)
++
++        // The stars keep apart and off the gift in the middle; a held drop has fewer, with more room each.
++        let big = min(max(grow, 0.0), 1.0)
++        let active = self.stars.indices.filter { self.stars[$0].keep || big < 0.5 }
++        let reach = 0.34 + 0.18 * big
++        var spread = [CGVector](repeating: .zero, count: self.stars.count)
++        for (n, i) in active.enumerated() {
++            for j in active[(n + 1)...] {
++                let dx = Double(self.stars[i].position.x - self.stars[j].position.x)
++                let dy = Double(self.stars[i].position.y - self.stars[j].position.y)
++                let d = max(hypot(dx, dy), 0.001)
++                guard d < reach else {
++                    continue
++                }
++                let f = (reach - d) / reach * 2.4
++                spread[i].dx += CGFloat(dx / d * f)
++                spread[i].dy += CGFloat(dy / d * f)
++                spread[j].dx -= CGFloat(dx / d * f)
++                spread[j].dy -= CGFloat(dy / d * f)
++            }
++        }
++
++        for i in self.stars.indices {
++            var star = self.stars[i]
++            let px = Double(star.position.x)
++            let py = Double(star.position.y)
++            let r = hypot(px, py)
++            // At rest a faint flow around, a touch faster at the wall; stirred, a whirl with eddies of each star's own.
++            let swirl = 0.08 + 0.9 * self.stir
++            var flowX = -py * swirl
++            var flowY = px * swirl
++            if self.stir > 0.02 {
++                let eddy = sin(px * 5.0 + star.phase * 3.0) * cos(py * 4.0 - star.phase)
++                flowX += eddy * 1.2 * self.stir
++                flowY += cos(px * 4.0 + star.phase) * 1.2 * self.stir
++            }
++            // Viscosity: at rest a star settles on the flow at once; in the whirl it is freer.
++            let drag = 3.0 - 1.8 * self.stir
++            var ax = Double(push.dx) * star.weight + (flowX - Double(star.velocity.dx)) * drag
++            var ay = Double(push.dy) * star.weight + (flowY - Double(star.velocity.dy)) * drag
++            // Snow is heavier than the liquid: it sinks a little while the globe is calm; away from each other and the gift.
++            ay += 0.03 * star.weight * (1.0 - self.stir)
++            ax += Double(spread[i].dx)
++            ay += Double(spread[i].dy)
++            let gift = 0.36 + 0.06 * big
++            if r < gift, r > 0.001 {
++                ax += px / r * (gift - r) * 6.0
++                ay += py / r * (gift - r) * 6.0
++            }
++            // The wall is a soft spring.
++            if r > self.wall {
++                let over = r - self.wall
++                ax -= px / r * over * 90.0
++                ay -= py / r * over * 90.0
++            }
++            star.velocity.dx += CGFloat(ax * dt)
++            star.velocity.dy += CGFloat(ay * dt)
++            let speed = hypot(star.velocity.dx, star.velocity.dy)
++            if speed > 5.0 {
++                star.velocity.dx *= 5.0 / speed
++                star.velocity.dy *= 5.0 / speed
++            }
++            star.position.x += star.velocity.dx * CGFloat(dt)
++            star.position.y += star.velocity.dy * CGFloat(dt)
++            // Never through the glass.
++            let out = hypot(star.position.x, star.position.y)
++            if out > 0.88 {
++                star.position.x *= 0.88 / out
++                star.position.y *= 0.88 / out
++            }
++            self.stars[i] = star
++        }
++    }
++
++    /// The stars this frame for the drop's shaders: eight numbers a star (x, y in points from the drop's middle, size,
++    /// the turn's cos and sin, the icon's and the halo's opacity, 1 in front of the gift). Nothing left: one star far away.
++    public func packed(radius: CGFloat, time: Double, grow: Double, beat: Double) -> [Float] {
++        let big = min(max(grow, 0.0), 1.0)
++        var out: [Float] = []
++        out.reserveCapacity(self.stars.count * 8)
++        for star in self.stars {
++            let presence = star.keep ? 1.0 : 1.0 - big
++            if presence < 0.02 {
++                continue
++            }
++            let twinkle = min((0.5 + 0.5 * sin(time * star.rate + star.phase)) * presence * (1.0 + 0.8 * beat), 1.0)
++            let size = star.size * Double(radius) * (0.8 + 0.2 * twinkle) * (star.keep ? 1.0 + 2.0 * big : 1.0) * (1.0 + 0.45 * beat)
++            let spread = Double(radius) * (1.0 + 0.1 * beat)
++            let angle = -(star.tilt + star.spin * time)
++            out += [
++                Float(Double(star.position.x) * spread), Float(Double(star.position.y) * spread), Float(size),
++                Float(cos(angle)), Float(sin(angle)),
++                Float((0.35 + 0.55 * twinkle) * presence), Float(0.4 * twinkle),
++                star.front ? 1.0 : 0.0
++            ]
++        }
++        if out.isEmpty {
++            out = [1e4, 1e4, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
++        }
++        return out
++    }
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileOrbit.swift b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileOrbit.swift
+new file mode 100644
+index 0000000..353c861
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileOrbit.swift
+@@ -0,0 +1,924 @@
++import Foundation
++import CoreGraphics
++
++// The gifts' orbits around the avatar (slice 8a, F §2.8, §4.3): the prototype's `Gifts/Orbit.swift` and `Jelly.tether`
++// (`Gifts/GiftsSupport.swift:21-26`), ported line for line. Time is the motion clock's seconds; haptics are returned as
++// events; the sticker's frames and the sparkles belong to the drop's view; satellites are keyed by gift id.
++
++/// A point of the orbits' space: x, y on the screen, z towards the viewer, in points.
++public struct ProfileOrbitPoint: Equatable {
++    public var x: CGFloat
++    public var y: CGFloat
++    public var z: CGFloat
++
++    public init(x: CGFloat, y: CGFloat, z: CGFloat) {
++        self.x = x
++        self.y = y
++        self.z = z
++    }
++
++    public static let zero = ProfileOrbitPoint(x: 0.0, y: 0.0, z: 0.0)
++
++    public var flat: CGPoint {
++        return CGPoint(x: self.x, y: self.y)
++    }
++
++    var length: CGFloat {
++        return sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
++    }
++
++    static func - (a: ProfileOrbitPoint, b: ProfileOrbitPoint) -> ProfileOrbitPoint {
++        return ProfileOrbitPoint(x: a.x - b.x, y: a.y - b.y, z: a.z - b.z)
++    }
++
++    static func + (a: ProfileOrbitPoint, b: ProfileOrbitPoint) -> ProfileOrbitPoint {
++        return ProfileOrbitPoint(x: a.x + b.x, y: a.y + b.y, z: a.z + b.z)
++    }
++
++    static func * (a: ProfileOrbitPoint, k: CGFloat) -> ProfileOrbitPoint {
++        return ProfileOrbitPoint(x: a.x * k, y: a.y * k, z: a.z * k)
++    }
++}
++
++/// A gift's orbit: a ring tilted towards the viewer, an ellipse on the screen. Its near half passes in front of the avatar
++/// and below its middle, the far half behind it and above (`Orbit.swift:3-71`).
++public struct ProfileOrbitRing: Equatable {
++    /// The major semi-axis, points.
++    public let radius: CGFloat
++    /// The ring's plane against the view ray, degrees: 0 edge-on, 90 face-on.
++    public let tilt: Double
++    /// The ring's turn in the screen's plane, degrees.
++    public let roll: Double
++    /// A drop's radius at rest on this ring, points.
++    public let size: CGFloat
++
++    /// Inner, middle, outer: they never cross, and their far halves go behind the avatar.
++    public static let all: [ProfileOrbitRing] = [
++        ProfileOrbitRing(radius: 96.0, tilt: 30.0, roll: 14.0, size: 30.0),
++        ProfileOrbitRing(radius: 138.0, tilt: 26.0, roll: -10.0, size: 26.0),
++        ProfileOrbitRing(radius: 176.0, tilt: 22.0, roll: 6.0, size: 22.0)
++    ]
++
++    /// The ring's index in `all` for a gift: the first on the middle ring, the second inner, the third outer, then around;
++    /// gifts three apart share a ring, opposite each other.
++    public static func ringIndex(forGift index: Int) -> Int {
++        return [1, 0, 2][index % 3]
++    }
++
++    public static func forGift(_ index: Int) -> ProfileOrbitRing {
++        return ProfileOrbitRing.all[ProfileOrbitRing.ringIndex(forGift: index)]
++    }
++
++    /// The ring's point at `angle` around `c`: nearest the viewer at π/2, where the ring is below the middle.
++    public func point(_ angle: Double, around c: CGPoint) -> ProfileOrbitPoint {
++        let t = self.tilt * .pi / 180.0
++        let r = self.roll * .pi / 180.0
++        let x = cos(angle) * Double(self.radius)
++        let y = sin(angle) * Double(self.radius) * sin(t)
++        let z = sin(angle) * Double(self.radius) * cos(t)
++        return ProfileOrbitPoint(x: c.x + CGFloat(x * cos(r) - y * sin(r)), y: c.y + CGFloat(x * sin(r) + y * cos(r)), z: CGFloat(z))
++    }
++
++    /// The angle on the near half nearest to `p`.
++    public func nearestFront(to p: CGPoint, around c: CGPoint) -> Double {
++        var best = Double.pi / 2.0
++        var bestDistance = CGFloat.infinity
++        for step in 0 ... 72 {
++            let a = Double.pi * (0.08 + 0.84 * Double(step) / 72.0)
++            let q = self.point(a, around: c)
++            let distance = hypot(q.x - p.x, q.y - p.y)
++            if distance < bestDistance {
++                bestDistance = distance
++                best = a
++            }
++        }
++        return best
++    }
++
++    /// The tangent at `angle`: screen points per radian.
++    public func tangent(_ angle: Double, around c: CGPoint) -> CGVector {
++        let ahead = self.point(angle + 0.001, around: c)
++        let behind = self.point(angle - 0.001, around: c)
++        return CGVector(dx: (ahead.x - behind.x) / 0.002, dy: (ahead.y - behind.y) / 0.002)
++    }
++}
++
++/// The music this frame (8b fills it; silence until then): `Music.Pulse` (`Music.swift:17-57`).
++public struct ProfileOrbitPulse: Equatable {
++    public struct Hit: Equatable {
++        public var since: Double
++        public var accent: Double
++
++        public init(since: Double, accent: Double) {
++            self.since = since
++            self.accent = accent
++        }
++    }
++
++    public var on: Double
++    public var beat: Double
++    public var bass: Double
++    public var energy: Double
++    public var recent: [Hit]
++
++    public init(on: Double = 0.0, beat: Double = 0.0, bass: Double = 0.0, energy: Double = 0.0, recent: [Hit] = []) {
++        self.on = on
++        self.beat = beat
++        self.bass = bass
++        self.energy = energy
++        self.recent = recent
++    }
++
++    public static let silence = ProfileOrbitPulse()
++
++    /// The music with its slow part only (how loud it is, its energy: the groove's speed) and none of its beats: what the
++    /// gifts' baked motion steps with, since keyframes cannot follow a live beat; the beats stay live on the drops'
++    /// surface (`profileGiftLiveBeat`).
++    public var withoutBeats: ProfileOrbitPulse {
++        return ProfileOrbitPulse(on: self.on, beat: 0.0, bass: 0.0, energy: self.energy, recent: [])
++    }
++
++    /// The beats' springy push arriving `delay` late (a wave from the avatar), summed over the last beats.
++    public func ripple(delay: Double) -> Double {
++        var sum = 0.0
++        for hit in self.recent {
++            let lag = hit.since - delay
++            guard lag > 0.0, lag < 3.0 else {
++                continue
++            }
++            sum += exp(-lag / 0.32) * sin(lag * 13.0) * hit.accent
++        }
++        return sum * self.on
++    }
++}
++
++/// The music's beat on a drop whose motion is baked (`ProfileOrbitPulse.withoutBeats`): its inner glow and its liquid as
++/// `ProfileOrbit.step` gives them, from the pulse this frame, and its radius's beat ripple (a wave from the avatar,
++/// `distanceFromCenter` points out), which the drop's surface applies as the shader's radius inside its layer.
++public func profileGiftLiveBeat(pulse: ProfileOrbitPulse, distanceFromCenter: CGFloat) -> (glow: Double, liquid: Double, radiusFactor: CGFloat) {
++    let glow = min(0.25 * pulse.on * pulse.bass + 0.55 * pulse.on * pulse.beat, 1.0)
++    let liquid = min(1.0 + 0.4 * pulse.on * pulse.bass, 1.5)
++    let ripple = pulse.on > 0.001 ? pulse.ripple(delay: Double(distanceFromCenter) / 650.0) : 0.0
++    return (glow, liquid, CGFloat(1.0 + 0.12 * ripple + 0.02 * pulse.on * pulse.bass))
++}
++
++/// The orbit's state as a value: everything `ProfileOrbit.step` reads or writes but the finger. The gifts' baked motion
++/// steps a copy of the orbit ahead on a motion's vertices and hands the live orbit its state back
++/// (ProfileScreen/CLAUDE.md).
++public struct ProfileOrbitState: Equatable {
++    struct Satellite: Equatable {
++        var id: String
++        var index: Int
++        var ringIndex: Int
++        var angle: Double
++        var speed: Double
++        var offset: ProfileOrbitPoint
++        var offsetVelocity: ProfileOrbitPoint
++        var grow: Double
++        var growVelocity: Double
++        var pop: Double?
++        var pull: CGVector
++        var pullVelocity: CGVector
++        var velocity: CGVector
++        var lastPosition: CGPoint?
++        var squash: CGVector
++        var jelly: Double
++        var jellyVelocity: Double
++        var position: ProfileOrbitPoint
++        var radius: CGFloat
++        var launched: Bool
++        /// Landing after a mouse tap (the centered hold): off its ring's speed, in front, until it settles.
++        var landing: Bool
++        var presence: Double
++        var presenceVelocity: Double
++        var leaving: Bool
++    }
++
++    var satellites: [Satellite]
++    var crowd: Double
++    var groove: Double
++    var throb: Double
++    var direction: Double
++    var center: CGPoint
++    var avatarRadius: CGFloat
++    var bounds: CGRect
++    var cruise: Double
++    var reduceMotion: Bool
++}
++
++/// Smaller drops the more there are (`Orbit.swift:262`): 1 up to three, 0.92 / 0.86 / 0.8 at four / five / six, then on by
++/// 0.06 a gift down to 0.5 (spec §6.3).
++public func profileOrbitCrowdScale(count: Int) -> CGFloat {
++    if count <= 3 {
++        return 1.0
++    }
++    return max(0.5, 0.92 - 0.06 * CGFloat(count - 4))
++}
++
++/// The tight tether a held drop follows the finger on: half at first, then a lag of about 55 pt (`Jelly.tether`).
++func profileOrbitTether(_ v: CGSize) -> CGSize {
++    let length = hypot(v.width, v.height)
++    guard length > 0.01 else {
++        return .zero
++    }
++    let k = (length - 55.0 * tanh(length / 110.0)) / length
++    return CGSize(width: v.width * k, height: v.height * k)
++}
++
++/// One drop's state on its orbit (`Satellite`, `Orbit.swift:87-143`).
++public final class ProfileOrbitSatellite {
++    public let id: String
++    /// Its place in the current list.
++    var index: Int
++    let ring: ProfileOrbitRing
++    let ringIndex: Int
++    public internal(set) var angle: Double
++    /// Along the ring, radians per second.
++    public internal(set) var speed: Double
++    /// Away from the ring, and its velocity.
++    var offset = ProfileOrbitPoint.zero
++    public internal(set) var offsetVelocity = ProfileOrbitPoint.zero
++    /// 0 at rest, 1 three times as large: a spring, a little past both.
++    var grow = 0.0
++    var growVelocity = 0.0
++    /// A tap's pop.
++    var pop: Double?
++    var pull = CGVector.zero
++    var pullVelocity = CGVector.zero
++    var velocity = CGVector.zero
++    var lastPosition: CGPoint?
++    var squash = CGVector.zero
++    var jelly = 0.0
++    var jellyVelocity = 0.0
++    var position = ProfileOrbitPoint.zero
++    var radius: CGFloat = 0.0
++    var held = false
++    var landing = false
++    /// Thrown and not yet back on its ring: only it can knock others.
++    var launched = false
++    /// 0 gone, 1 here: a new drop springs in past 1, a removed one shrinks out.
++    public internal(set) var presence = 0.0
++    var presenceVelocity = 0.0
++    var leaving = false
++
++    init(id: String, index: Int, angle: Double, cruise: Double) {
++        self.id = id
++        self.index = index
++        self.ringIndex = ProfileOrbitRing.ringIndex(forGift: index)
++        self.ring = ProfileOrbitRing.all[self.ringIndex]
++        self.angle = angle
++        self.speed = cruise
++    }
++
++    /// A satellite as `state` describes it (its ring is the one it was seated on, not its current index's).
++    init(state: ProfileOrbitState.Satellite) {
++        self.id = state.id
++        self.index = state.index
++        self.ringIndex = state.ringIndex
++        self.ring = ProfileOrbitRing.all[state.ringIndex]
++        self.angle = state.angle
++        self.speed = state.speed
++        self.offset = state.offset
++        self.offsetVelocity = state.offsetVelocity
++        self.grow = state.grow
++        self.growVelocity = state.growVelocity
++        self.pop = state.pop
++        self.pull = state.pull
++        self.pullVelocity = state.pullVelocity
++        self.velocity = state.velocity
++        self.lastPosition = state.lastPosition
++        self.squash = state.squash
++        self.jelly = state.jelly
++        self.jellyVelocity = state.jellyVelocity
++        self.position = state.position
++        self.radius = state.radius
++        self.launched = state.launched
++        self.landing = state.landing
++        self.presence = state.presence
++        self.presenceVelocity = state.presenceVelocity
++        self.leaving = state.leaving
++    }
++
++    var state: ProfileOrbitState.Satellite {
++        return ProfileOrbitState.Satellite(id: self.id, index: self.index, ringIndex: self.ringIndex, angle: self.angle, speed: self.speed, offset: self.offset, offsetVelocity: self.offsetVelocity, grow: self.grow, growVelocity: self.growVelocity, pop: self.pop, pull: self.pull, pullVelocity: self.pullVelocity, velocity: self.velocity, lastPosition: self.lastPosition, squash: self.squash, jelly: self.jelly, jellyVelocity: self.jellyVelocity, position: self.position, radius: self.radius, launched: self.launched, landing: self.landing, presence: self.presence, presenceVelocity: self.presenceVelocity, leaving: self.leaving)
++    }
++}
++
++/// A drop this frame (`Orbit.Moment`).
++public struct ProfileOrbitMoment: Equatable {
++    public var id: String
++    public var position: CGPoint
++    /// Depth: below 0 behind the avatar. The held drop is 500 in front of everything.
++    public var z: CGFloat
++    public var radius: CGFloat
++    /// The liquid lagging its motion, points.
++    public var pull: CGSize
++    /// A knock's dent.
++    public var squash: CGSize
++    /// A tap's pop, −1…1.
++    public var pop: Double
++    /// Held: its sticker plays.
++    public var isPlaying: Bool
++    /// 0 at rest, 1 three times as large.
++    public var grow: Double
++    public var held: Bool
++    /// Inner light with the beat, 0…1.
++    public var glow: Double
++    /// 1 as usual, more with the bass and the beat.
++    public var liquid: Double
++    public var beat: Double
++    public var presence: Double
++    public var ringIndex: Int
++}
++
++/// What a touch did: the page plays the haptics (F §4.4) and opens a tapped gift.
++public enum ProfileOrbitTouchEvent: Equatable {
++    case grabbed(String)
++    case spinStarted
++    case released(String)
++    case tapped(String)
++    case spinReleased(fast: Bool)
++}
++
++/// The satellites together: their motion, the finger, a thrown drop's knocks (`Orbit`, `Orbit.swift:155-615`). The drops
++/// keep formation: one speed for all, each its equal share of the circle; one knocked out of place catches up.
++public final class ProfileOrbit {
++    public var center = CGPoint(x: 201.0, y: 136.0)
++    /// The avatar is a body too: a thrown drop goes around it.
++    public var avatarRadius: CGFloat = 60.0
++    /// Radians per second: a turn in about 18 s. 0 under Reduce Motion.
++    public var cruise = 0.35 {
++        didSet {
++            for s in self.satellites {
++                s.speed = self.cruise * self.direction
++            }
++        }
++    }
++    /// Where a held drop may go: the header. The page sets it.
++    public var bounds = CGRect(x: 0.0, y: 0.0, width: 402.0, height: 402.0)
++    /// Reduce Motion: the springs come to rest without overshoot, a tap does not bounce (spec §7).
++    public var reduceMotion = false
++
++    private let keepsHeldGiftCentered: Bool
++    private var direction = 1.0
++    private let maxSpeed = 8.0
++    /// The ring a spin is measured on: every ring turns by the same angle.
++    private let reference: CGFloat = 138.0
++    /// A touch within this many drop radii takes the drop: 1.1 for a touch-down grab (the prototype's 1.5 was for a drag
++    /// that recognises at 6 pt; 8a review C1).
++    static let reach: CGFloat = 1.1
++    /// A release this soon and this still is a tap (it opens the gift, ruling 1): a tap's window, not the prototype's
++    /// 0.15 s pop (8a review I6).
++    static let tapDuration: Double = 0.5
++
++    public private(set) var satellites: [ProfileOrbitSatellite] = []
++    /// The drops' size for how many share the orbits (`profileOrbitCrowdScale`), eased towards it with the clock.
++    private(set) var crowd = 1.0
++    private var groove = 0.0
++    private var throb = 0.0
++
++    private enum Touch {
++        case none
++        case spin
++        case hold(ProfileOrbitSatellite, since: Double, origin: CGPoint?)
++    }
++    private var touch = Touch.none
++    private var translation = CGSize.zero
++    private var lastTranslation = CGSize.zero
++
++    public init(ids: [String], keepsHeldGiftCentered: Bool = false) {
++        self.keepsHeldGiftCentered = keepsHeldGiftCentered
++        self.setIds(ids)
++        for s in self.satellites {
++            s.presence = 1.0
++        }
++    }
++
++    /// The arrival spring's stiffness and damping (mass 1): `ProfileOrbitPresenceSpring` is its closed form.
++    public static let presenceStiffness: Double = 160.0
++    public static let presenceDamping: Double = 9.5
++
++    /// Every present satellite's presence and its velocity: the hand-off from a spring baked on the render server
++    /// while the profile opened (ProfileScreen/CLAUDE.md, "Gifts on open").
++    public func setPresence(_ value: Double, velocity: Double) {
++        for s in self.satellites where !s.leaving {
++            s.presence = value
++            s.presenceVelocity = velocity
++        }
++    }
++
++    /// The crowd scale at once at its value for the present satellites: the open's bake steps with the time frozen, so
++    /// without it the baked drops kept 1.0 and shrank to their size after the hand-off.
++    public func settleCrowd() {
++        let members = self.satellites.filter { !$0.leaving }.count
++        self.crowd = Double(profileOrbitCrowdScale(count: max(members, 1)))
++    }
++
++    /// The open's hand-off to the live orbit: each satellite whose spring-in was baked takes the presence spring at its own
++    /// time into it (`springTimes`, by id), its exact value and velocity; any other (its gift known after the open) springs
++    /// in live from nothing. Returns the moments at the handed presence, for the hand-off's own frame.
++    public func handOff(springTimes: [String: Double], now: Double, pulse: ProfileOrbitPulse) -> [ProfileOrbitMoment] {
++        for s in self.satellites where !s.leaving {
++            if let t = springTimes[s.id] {
++                s.presence = ProfileOrbitPresenceSpring.value(at: t)
++                s.presenceVelocity = ProfileOrbitPresenceSpring.velocity(at: t)
++            } else {
++                s.presence = 0.0
++                s.presenceVelocity = 0.0
++            }
++        }
++        return self.step(dt: 0.0, now: now, pulse: pulse)
++    }
++
++    /// The gifts on the orbits, in order. Kept ids keep their place; new ones spring in where the prototype seats them
++    /// (a third of the circle apart, then opposite their ring's partner); removed ones shrink out.
++    public func setIds(_ ids: [String]) {
++        var indices: [String: Int] = [:]
++        for (index, id) in ids.enumerated() where indices[id] == nil {
++            indices[id] = index
++        }
++        for s in self.satellites {
++            if let index = indices[s.id] {
++                s.index = index
++                s.leaving = false
++            } else {
++                s.leaving = true
++            }
++        }
++        let base = self.satellites.first(where: { !$0.leaving && $0.index == 0 })?.angle ?? self.satellites.first(where: { !$0.leaving })?.angle ?? 0.6
++        for (index, id) in ids.enumerated() where indices[id] == index && !self.satellites.contains(where: { $0.id == id }) {
++            let angle: Double
++            if let partner = self.satellites.first(where: { !$0.leaving && $0.index == index - 3 }) {
++                angle = partner.angle + .pi
++            } else {
++                angle = base + 2.0 * .pi / 3.0 * Double(index % 3)
++            }
++            self.satellites.append(ProfileOrbitSatellite(id: id, index: index, angle: angle, cruise: self.cruise * self.direction))
++        }
++        if case let .hold(held, _, _) = self.touch, held.leaving {
++            self.touch = .none
++        }
++        self.satellites.sort { lhs, rhs in
++            if lhs.leaving != rhs.leaving {
++                return !lhs.leaving
++            }
++            return lhs.index < rhs.index
++        }
++    }
++
++    /// The state `step` works on, as a value (the finger is not part of it).
++    public func snapshot() -> ProfileOrbitState {
++        return ProfileOrbitState(satellites: self.satellites.map(\.state), crowd: self.crowd, groove: self.groove, throb: self.throb, direction: self.direction, center: self.center, avatarRadius: self.avatarRadius, bounds: self.bounds, cruise: self.cruise, reduceMotion: self.reduceMotion)
++    }
++
++    /// The orbit as `snapshot()` took it: its satellites, springs and inputs; a touch in progress ends.
++    public func restore(_ state: ProfileOrbitState) {
++        self.touch = .none
++        self.direction = state.direction
++        self.cruise = state.cruise
++        self.center = state.center
++        self.avatarRadius = state.avatarRadius
++        self.bounds = state.bounds
++        self.reduceMotion = state.reduceMotion
++        self.crowd = state.crowd
++        self.groove = state.groove
++        self.throb = state.throb
++        self.satellites = state.satellites.map { ProfileOrbitSatellite(state: $0) }
++    }
++
++    /// For tests: places the satellites.
++    func setAngles(_ angles: [String: Double]) {
++        for s in self.satellites {
++            if let angle = angles[s.id] {
++                s.angle = angle
++            }
++        }
++    }
++
++    // MARK: - The frame
++
++    public func step(dt rawDt: Double, now: Double, pulse: ProfileOrbitPulse) -> [ProfileOrbitMoment] {
++        // A long pause is no reason to fly half a turn at once.
++        let dt = min(max(rawDt, 0.0), 1.0 / 30.0)
++
++        var held: ProfileOrbitSatellite?
++        var holdOrigin: CGPoint?
++        if case let .hold(s, _, origin) = self.touch {
++            held = s
++            holdOrigin = origin
++        }
++        let lag = self.formation()
++        let members = self.satellites.filter { !$0.leaving }.count
++        let tightness = Double(profileOrbitCrowdScale(count: max(members, 1)))
++        self.crowd += (tightness - self.crowd) * (1.0 - exp(-dt / 0.4))
++        let grooveTarget = self.cruise * self.direction * pulse.on * 0.35 * pulse.energy
++        self.groove += (grooveTarget - self.groove) * (1.0 - exp(-dt / 0.4))
++        self.throb += (pulse.on * pulse.beat - self.throb) * (1.0 - exp(-dt / 0.08))
++
++        for s in self.satellites {
++            s.held = s === held
++            if !s.held && !s.landing {
++                if !self.isSpinning {
++                    // Back to the common speed, corrected towards its place in the formation; never to a stop.
++                    let correction = min(max(-0.6 * (lag[ObjectIdentifier(s)] ?? 0.0), -0.55), 0.55)
++                    let target = self.cruise * self.direction * (1.0 + correction * (self.cruise > 0.0 ? 1.0 : 0.0))
++                    s.speed += (target - s.speed) * (1.0 - exp(-dt / 0.9))
++                }
++                s.speed = min(max(s.speed, -self.maxSpeed), self.maxSpeed)
++                s.angle += (s.speed + self.groove) * dt
++            }
++
++            // Growing overshoots, like jelly; under Reduce Motion no spring overshoots (a little past critical damping).
++            let rm = self.reduceMotion
++            s.growVelocity += (200.0 * ((s.held ? 1.0 : 0.0) - s.grow) - (rm ? ProfileOrbit.damping(200.0) : 15.0) * s.growVelocity) * dt
++            s.grow += s.growVelocity * dt
++            // Arriving overshoots, leaving does not.
++            s.presenceVelocity += (ProfileOrbit.presenceStiffness * ((s.leaving ? 0.0 : 1.0) - s.presence) - (rm ? ProfileOrbit.damping(ProfileOrbit.presenceStiffness) : (s.leaving ? 14.0 : ProfileOrbit.presenceDamping)) * s.presenceVelocity) * dt
++            s.presence += s.presenceVelocity * dt
++            if s.leaving {
++                s.presence = max(s.presence, 0.0)
++            }
++            let lift = CGFloat(min(max(s.grow, 0.0), 1.0))
++
++            // The drop follows the pointer or the touch tether, softly held at the header's edges. On release its offset springs back.
++            let home = s.ring.point(s.angle, around: self.center)
++            var target = ProfileOrbitPoint.zero
++            if s.held {
++                let margin = s.radius * 0.45
++                let p: CGPoint
++                if let holdOrigin {
++                    let dragged = CGPoint(x: holdOrigin.x + self.translation.width, y: holdOrigin.y + self.translation.height)
++                    p = self.soften(dragged, margin: margin, including: holdOrigin)
++                } else {
++                    let reach = profileOrbitTether(self.translation)
++                    p = self.soften(CGPoint(x: home.x + reach.width - 34.0 * lift, y: home.y + reach.height - 46.0 * lift), margin: margin)
++                }
++                target = ProfileOrbitPoint(x: p.x - home.x, y: p.y - home.y, z: max(0.0, 40.0 - home.z))
++            }
++            let (k, c): (CGFloat, CGFloat) = s.held ? (260.0, rm ? CGFloat(ProfileOrbit.damping(260.0)) : 26.0) : (90.0, rm ? CGFloat(ProfileOrbit.damping(90.0)) : 9.0)
++            let cdt = CGFloat(dt)
++            s.offsetVelocity = s.offsetVelocity + (target - s.offset) * (k * cdt) - s.offsetVelocity * (c * cdt)
++            s.offset = s.offset + s.offsetVelocity * cdt
++            s.position = home + s.offset
++
++            var beatPulse = 0.0
++            if !s.held, pulse.on > 0.001 {
++                beatPulse = pulse.ripple(delay: Double(hypot(home.x - self.center.x, home.y - self.center.y)) / 650.0)
++            }
++            let stiffness = 170.0 - 35.0 * Double(s.ringIndex)
++            s.jellyVelocity += (stiffness * (self.throb - s.jelly) - (rm ? ProfileOrbit.damping(stiffness) : 12.0) * s.jellyVelocity) * dt
++            s.jelly += s.jellyVelocity * dt
++            // Back on its ring: it knocks no more.
++            if s.launched, s.offset.length < 3.0, s.offsetVelocity.length < 30.0 {
++                s.launched = false
++            }
++            if s.landing, abs(s.grow) < 0.025, abs(s.growVelocity) < 0.3,
++               s.offset.length < 3.0, s.offsetVelocity.length < 30.0 {
++                s.landing = false
++            }
++
++            // Perspective: smaller behind the avatar, larger in front; none on the held drop.
++            let depth = home.z / s.ring.radius
++            let perspective = 1.0 + 0.32 * depth * (1.0 - lift)
++            s.radius = s.ring.size * CGFloat(self.crowd) * (1.0 + 2.0 * lift) * perspective * CGFloat(max(s.presence, 0.0)) * CGFloat(1.0 + 0.12 * beatPulse + 0.02 * pulse.on * pulse.bass)
++        }
++        self.satellites.removeAll { $0.leaving && $0.presence < 0.02 }
++
++        self.strike(dt: dt)
++
++        var moments: [ProfileOrbitMoment] = []
++        for s in self.satellites {
++            let position = s.position.flat
++            // Screen velocity, smoothed over frames.
++            if let lastPosition = s.lastPosition, dt > 0.0 {
++                let raw = CGVector(dx: (position.x - lastPosition.x) / CGFloat(dt), dy: (position.y - lastPosition.y) / CGFloat(dt))
++                let kv = CGFloat(1.0 - exp(-dt / 0.05))
++                s.velocity.dx += (raw.dx - s.velocity.dx) * kv
++                s.velocity.dy += (raw.dy - s.velocity.dy) * kv
++            }
++            s.lastPosition = position
++
++            // The liquid lags: its pull springs towards minus the velocity; a held drop is also stretched home.
++            var lag = CGVector(dx: -s.velocity.dx * 0.03, dy: -s.velocity.dy * 0.03)
++            if s.held {
++                let away = hypot(s.offset.x, s.offset.y)
++                if away > 1.0 {
++                    let tension = min(away / 220.0, 1.0) * s.radius * 0.4
++                    lag.dx -= s.offset.x / away * tension
++                    lag.dy -= s.offset.y / away * tension
++                }
++            }
++            let cdt = CGFloat(dt)
++            let pullDamping = self.reduceMotion ? CGFloat(ProfileOrbit.damping(170.0)) : 9.0
++            s.pullVelocity.dx += (170.0 * (lag.dx - s.pull.dx) - pullDamping * s.pullVelocity.dx) * cdt
++            s.pullVelocity.dy += (170.0 * (lag.dy - s.pull.dy) - pullDamping * s.pullVelocity.dy) * cdt
++            s.pull.dx += s.pullVelocity.dx * cdt
++            s.pull.dy += s.pullVelocity.dy * cdt
++
++            var bounce = 0.0
++            if let pop = s.pop {
++                let t = now - pop
++                bounce = exp(-6.0 * t) * sin(16.0 * t)
++                if t > 1.5 {
++                    s.pop = nil
++                }
++            }
++
++            moments.append(ProfileOrbitMoment(
++                id: s.id,
++                position: position,
++                z: s.position.z + (s.held || s.landing ? 500.0 : 0.0),
++                radius: s.radius * CGFloat(1.0 + 0.1 * bounce),
++                pull: CGSize(width: s.pull.dx, height: s.pull.dy),
++                squash: CGSize(width: s.squash.dx, height: s.squash.dy),
++                pop: bounce,
++                isPlaying: s.held,
++                grow: s.grow,
++                held: s.held,
++                glow: min(0.25 * pulse.on * pulse.bass + 0.55 * self.throb, 1.0),
++                liquid: min(1.0 + 0.4 * pulse.on * pulse.bass + 0.5 * abs(s.jelly), 1.5),
++                beat: self.throb,
++                presence: s.presence,
++                ringIndex: s.ringIndex
++            ))
++        }
++        moments.sort { $0.z < $1.z }
++        return moments
++    }
++
++    /// A little past critical damping for a unit-mass spring of stiffness `k`: no overshoot under Reduce Motion.
++    static func damping(_ k: Double) -> Double {
++        return 2.2 * sqrt(k)
++    }
++
++    /// Whether anything still moves: a touch, a speed, a spring off its rest. With a cruise, always.
++    public var isMoving: Bool {
++        if case .none = self.touch {
++        } else {
++            return true
++        }
++        if self.cruise != 0.0 {
++            return !self.satellites.isEmpty
++        }
++        for s in self.satellites {
++            if abs(s.speed) > 1e-3 || s.offset.length > 0.05 || s.offsetVelocity.length > 0.5 || abs(s.grow) > 1e-3 || abs(s.growVelocity) > 1e-2 || abs(s.presence - (s.leaving ? 0.0 : 1.0)) > 1e-3 || abs(s.presenceVelocity) > 1e-2 || hypot(s.pull.dx, s.pull.dy) > 0.05 || hypot(s.pullVelocity.dx, s.pullVelocity.dy) > 0.5 || s.pop != nil || abs(s.jelly) > 1e-3 || hypot(s.squash.dx, s.squash.dy) > 1e-3 {
++                return true
++            }
++        }
++        return false
++    }
++
++    /// A point in the header, softly held at its edges: no more than about 16 pt past them.
++    private func soften(_ p: CGPoint, margin: CGFloat, including origin: CGPoint? = nil) -> CGPoint {
++        func axis(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
++            if v < lo {
++                return lo - 16.0 * tanh((lo - v) / 16.0)
++            }
++            if v > hi {
++                return hi + 16.0 * tanh((v - hi) / 16.0)
++            }
++            return v
++        }
++        let minX = self.bounds.minX + margin
++        let maxX = self.bounds.maxX - margin
++        let minY = self.bounds.minY + margin
++        let maxY = self.bounds.maxY - margin
++        return CGPoint(x: axis(p.x, min(minX, origin?.x ?? minX), max(maxX, origin?.x ?? maxX)),
++                       y: axis(p.y, min(minY, origin?.y ?? minY), max(maxY, origin?.y ?? maxY)))
++    }
++
++    private var isSpinning: Bool {
++        if case .spin = self.touch {
++            return true
++        }
++        return false
++    }
++
++    /// How far each drop is from its place in the formation, radians, > 0 ahead along the motion.
++    private func formation() -> [ObjectIdentifier: Double] {
++        let members = self.satellites.filter { !$0.leaving }
++        let n = members.count
++        guard n > 1 else {
++            return [:]
++        }
++        let share = 2.0 * Double.pi / Double(n)
++        func wrap(_ a: Double) -> Double {
++            var x = a.truncatingRemainder(dividingBy: 2.0 * .pi)
++            if x > .pi {
++                x -= 2.0 * .pi
++            }
++            if x <= -.pi {
++                x += 2.0 * .pi
++            }
++            return x
++        }
++        let order = members.sorted { wrap($0.angle) < wrap($1.angle) }
++        var sx = 0.0
++        var sy = 0.0
++        for (k, s) in order.enumerated() {
++            sx += cos(s.angle - share * Double(k))
++            sy += sin(s.angle - share * Double(k))
++        }
++        let phase = atan2(sy, sx)
++        var lag: [ObjectIdentifier: Double] = [:]
++        for (k, s) in order.enumerated() {
++            lag[ObjectIdentifier(s)] = wrap(s.angle - phase - share * Double(k)) * self.direction
++        }
++        return lag
++    }
++
++    /// A thrown drop knocks others on its depth with a damped spring, and goes around the avatar.
++    private func strike(dt: Double) {
++        guard dt > 0.0 else {
++            return
++        }
++        var dents: [ObjectIdentifier: CGVector] = [:]
++        for a in self.satellites where a.launched && !a.held {
++            for b in self.satellites where b !== a && !b.held {
++                let gap = a.radius + b.radius + 4.0
++                let depth = 1.0 - min(abs(a.position.z - b.position.z) / (gap * 1.5), 1.0)
++                guard depth > 0.0 else {
++                    continue
++                }
++                var dx = b.position.x - a.position.x
++                var dy = b.position.y - a.position.y
++                var distance = hypot(dx, dy)
++                if distance < 0.01 {
++                    dx = 1.0
++                    dy = 0.0
++                    distance = 0.01
++                }
++                let overlap = gap - distance
++                guard overlap > 0.0 else {
++                    continue
++                }
++                let n = CGVector(dx: dx / distance, dy: dy / distance)
++                let rel = CGVector(dx: b.offsetVelocity.x - a.offsetVelocity.x, dy: b.offsetVelocity.y - a.offsetVelocity.y)
++                let closing = rel.dx * n.dx + rel.dy * n.dy
++                let force = (260.0 * overlap - 40.0 * min(closing, 0.0)) * depth
++                self.push(a, CGVector(dx: n.dx * -force * 0.5, dy: n.dy * -force * 0.5), dt: dt)
++                self.push(b, CGVector(dx: n.dx * force * 0.5, dy: n.dy * force * 0.5), dt: dt)
++                let dent = min(overlap / max(min(a.radius, b.radius), 1.0), 0.3)
++                let da = dents[ObjectIdentifier(a)] ?? .zero
++                dents[ObjectIdentifier(a)] = CGVector(dx: da.dx + n.dx * dent, dy: da.dy + n.dy * dent)
++                let db = dents[ObjectIdentifier(b)] ?? .zero
++                dents[ObjectIdentifier(b)] = CGVector(dx: db.dx - n.dx * dent, dy: db.dy - n.dy * dent)
++            }
++            guard abs(a.position.z) < self.avatarRadius else {
++                continue
++            }
++            let dx = a.position.x - self.center.x
++            let dy = a.position.y - self.center.y
++            let distance = max(hypot(dx, dy), 0.01)
++            let overlap = self.avatarRadius + a.radius * 0.7 - distance
++            if overlap > 0.0 {
++                let n = CGVector(dx: dx / distance, dy: dy / distance)
++                let closing = a.offsetVelocity.x * n.dx + a.offsetVelocity.y * n.dy
++                let force = 260.0 * overlap - 40.0 * min(closing, 0.0)
++                self.push(a, CGVector(dx: n.dx * force, dy: n.dy * force), dt: dt)
++            }
++        }
++        // The dent springs, so it does not flicker at the touching point.
++        for s in self.satellites {
++            let target = dents[ObjectIdentifier(s)] ?? .zero
++            let k = CGFloat(1.0 - exp(-dt / 0.08))
++            s.squash.dx += (target.dx - s.squash.dx) * k
++            s.squash.dy += (target.dy - s.squash.dy) * k
++        }
++    }
++
++    /// A knock, pt/s²: half of its part along the ring goes into the drop's speed, the rest into its offset.
++    private func push(_ s: ProfileOrbitSatellite, _ force: CGVector, dt: Double) {
++        let rate = s.ring.tangent(s.angle, around: self.center)
++        let length = max(hypot(rate.dx, rate.dy), 1.0)
++        let t = CGVector(dx: rate.dx / length, dy: rate.dy / length)
++        let along = force.dx * t.dx + force.dy * t.dy
++        s.speed += Double(along / length * 0.5) * dt
++        let across = CGVector(dx: force.dx - t.dx * along * 0.5, dy: force.dy - t.dy * along * 0.5)
++        s.offsetVelocity = s.offsetVelocity + ProfileOrbitPoint(x: across.dx, y: across.dy, z: 0.0) * CGFloat(dt)
++    }
++
++    // MARK: - The finger
++
++    /// The drop a touch at `point` takes: within `reach` radii, the nearest by depth.
++    public func hitTest(_ point: CGPoint) -> String? {
++        return self.hit(point)?.id
++    }
++
++    private func hit(_ point: CGPoint) -> ProfileOrbitSatellite? {
++        // The avatar covers the drops behind it: a touch on the avatar never takes one of them (8a review C1).
++        let onAvatar = hypot(point.x - self.center.x, point.y - self.center.y) < self.avatarRadius
++        return self.satellites
++            .filter { !$0.leaving && $0.presence > 0.5 && !(onAvatar && $0.position.z < 0.0) && hypot(point.x - $0.position.x, point.y - $0.position.y) < $0.radius * ProfileOrbit.reach }
++            .max { $0.position.z < $1.position.z }
++    }
++
++    /// The finger moved: its first call takes a drop or starts a spin (and returns which); later ones carry it.
++    public func drag(translation: CGSize, from start: CGPoint, now: Double) -> ProfileOrbitTouchEvent? {
++        var event: ProfileOrbitTouchEvent?
++        if case .none = self.touch {
++            if let hit = self.hit(start) {
++                let origin = self.keepsHeldGiftCentered ? hit.position.flat : nil
++                self.touch = .hold(hit, since: now, origin: origin)
++                if origin != nil {
++                    hit.offsetVelocity = .zero
++                }
++                hit.speed = 0.0
++                hit.launched = false
++                hit.landing = false
++                event = .grabbed(hit.id)
++            } else {
++                self.touch = .spin
++                for s in self.satellites {
++                    s.speed = 0.0
++                    s.landing = false
++                }
++                event = .spinStarted
++            }
++            self.lastTranslation = .zero
++        }
++        self.translation = translation
++        if case .spin = self.touch {
++            // The near side follows the finger.
++            let turn = Double((translation.width - self.lastTranslation.width) / self.reference)
++            for s in self.satellites {
++                s.angle -= turn
++            }
++        }
++        self.lastTranslation = translation
++        return event
++    }
++
++    /// The finger lifted.
++    public func release(translation: CGSize, velocity v: CGSize, now: Double, wasDragged: Bool = false) -> ProfileOrbitTouchEvent? {
++        defer {
++            self.touch = .none
++        }
++        switch self.touch {
++        case let .hold(s, since, origin):
++            let tapSized = hypot(translation.width, translation.height) < 8.0
++            if origin != nil, !wasDragged, tapSized {
++                s.offsetVelocity = self.reduceMotion ? .zero : ProfileOrbitPoint(x: 0, y: 240, z: 0)
++                s.landing = true
++            } else {
++                // Back to the nearest place on the near half, the offset recomputed from it so the drop does not jump.
++                let position = s.position
++                s.angle = s.ring.nearestFront(to: position.flat, around: self.center)
++                let home = s.ring.point(s.angle, around: self.center)
++                s.offset = position - home
++
++                // The finger's velocity along the ring becomes the drop's speed; the rest a flight back to it.
++                let tangent = s.ring.tangent(s.angle, around: self.center)
++                let along = (v.width * tangent.dx + v.height * tangent.dy) / max(tangent.dx * tangent.dx + tangent.dy * tangent.dy, 1.0)
++                s.speed = min(max(Double(along), -self.maxSpeed), self.maxSpeed)
++                var rest = CGVector(dx: v.width - tangent.dx * along, dy: v.height - tangent.dy * along)
++                let restSpeed = hypot(rest.dx, rest.dy)
++                if restSpeed > 1500.0 {
++                    rest.dx *= 1500.0 / restSpeed
++                    rest.dy *= 1500.0 / restSpeed
++                }
++                s.offsetVelocity = ProfileOrbitPoint(x: rest.dx, y: rest.dy, z: 0.0)
++                s.launched = true
++            }
++            if now - since < ProfileOrbit.tapDuration, tapSized, origin == nil || !wasDragged {
++                if !self.reduceMotion {
++                    s.pop = now
++                }
++                return .tapped(s.id)
++            }
++            return .released(s.id)
++        case .spin:
++            let speed = min(max(Double(-v.width / self.reference), -self.maxSpeed), self.maxSpeed)
++            for s in self.satellites {
++                s.speed = speed
++            }
++            if abs(speed) > 0.25 {
++                self.direction = speed > 0.0 ? 1.0 : -1.0
++            }
++            return .spinReleased(fast: abs(v.width) > 300.0)
++        case .none:
++            return nil
++        }
++    }
++
++    /// The gesture ended without a release (the page left, edit mode, the list changed): a held drop goes back to the near
++    /// half of its ring as a release sends it, without the finger's speed; a spin keeps its angles.
++    public func cancelTouch() {
++        if case let .hold(s, _, _) = self.touch {
++            let position = s.position
++            s.angle = s.ring.nearestFront(to: position.flat, around: self.center)
++            s.offset = position - s.ring.point(s.angle, around: self.center)
++            s.offsetVelocity = .zero
++            s.speed = 0.0
++        }
++        self.touch = .none
++    }
++
++    /// A finger holds a drop or spins the rings.
++    public var hasTouch: Bool {
++        if case .none = self.touch {
++            return false
++        }
++        return true
++    }
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileOrbitPresenceSpring.swift b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileOrbitPresenceSpring.swift
+new file mode 100644
+index 0000000..cb4e5fc
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMotion/Sources/ProfileOrbitPresenceSpring.swift
+@@ -0,0 +1,50 @@
++import Foundation
++
++/// A gift's spring-in (`ProfileOrbit`'s presence spring: stiffness `presenceStiffness`, damping `presenceDamping`,
++/// mass 1) in closed form, from 0 at rest toward 1. The profile bakes it as render-server keyframes while its open runs,
++/// then hands the live orbit its exact value and velocity (ProfileScreen/CLAUDE.md, "Gifts on open").
++public enum ProfileOrbitPresenceSpring {
++    private static var omega0: Double {
++        return ProfileOrbit.presenceStiffness.squareRoot()
++    }
++
++    private static var decayRate: Double {
++        return ProfileOrbit.presenceDamping * 0.5
++    }
++
++    private static var omegaD: Double {
++        let a = self.decayRate
++        return (self.omega0 * self.omega0 - a * a).squareRoot()
++    }
++
++    /// The value `t` seconds in: `1 − e^(−αt)·(cos ωd·t + α/ωd · sin ωd·t)`.
++    public static func value(at t: Double) -> Double {
++        let t = max(0.0, t)
++        let a = self.decayRate
++        let wd = self.omegaD
++        return 1.0 - exp(-a * t) * (cos(wd * t) + a / wd * sin(wd * t))
++    }
++
++    /// The velocity `t` seconds in: `e^(−αt)·ω0²/ωd · sin ωd·t`.
++    public static func velocity(at t: Double) -> Double {
++        let t = max(0.0, t)
++        let wd = self.omegaD
++        return exp(-self.decayRate * t) * self.omega0 * self.omega0 / wd * sin(wd * t)
++    }
++
++    /// When the spring stays within `tolerance` of 1: its envelope `e^(−αt)·√(1 + (α/ωd)²)` falls under it.
++    public static func settleTime(tolerance: Double) -> Double {
++        let a = self.decayRate
++        let amplitude = (1.0 + (a / self.omegaD) * (a / self.omegaD)).squareRoot()
++        return max(0.0, log(amplitude / tolerance) / a)
++    }
++
++    /// The values from t = 0 at `rate` per second until the spring stays within 0.001 of 1, the last one 1.
++    public static func samples(rate: Double) -> [Double] {
++        let end = self.settleTime(tolerance: 0.001)
++        let count = max(2, Int((end * rate).rounded(.up)) + 1)
++        var values = (0 ..< count).map { self.value(at: Double($0) / rate) }
++        values[count - 1] = 1.0
++        return values
++    }
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMusicAnalysis/Sources/ProfileMusicAnalysis.swift b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMusicAnalysis/Sources/ProfileMusicAnalysis.swift
+new file mode 100644
+index 0000000..a370c40
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileMusicAnalysis/Sources/ProfileMusicAnalysis.swift
+@@ -0,0 +1,548 @@
++import Foundation
++import AudioFeatureExtraction
++
++/// The music at an instant (the prototype's `Music.Pulse`, `Music.swift:17-57`).
++public struct ProfileMusicPulse: Equatable {
++    public struct Hit: Equatable {
++        /// Seconds since the beat.
++        public var since: Double
++        public var accent: Double
++    }
++
++    /// The beat's push: a soft 80 ms rise, a 0.28 s decay, the last beat's tail under the next.
++    public var beat: Double = 0.0
++    /// A smooth step through the beat, zero at its ends, peaking in its first third.
++    public var surge: Double = 0.0
++    public var bass: Double = 0.0
++    public var energy: Double = 0.0
++    /// Seconds since the last beat, and its strength.
++    public var since: Double = 100.0
++    public var accent: Double = 0.0
++    /// The beat grid's place: the beat's number plus the share of it gone.
++    public var step: Double = 0.0
++    /// The last beats, the latest first.
++    public var recent: [Hit] = []
++
++    public init() {
++    }
++}
++
++/// The analysis's steps (the prototype's `Analysis`, `Music.swift:300-506`), shared by the whole-track analysis and the
++/// live one: the envelopes' normalisation and smoothing, spectral-flux onsets, the tempo by autocorrelation (70-180 bpm, a
++/// prior at 120), the period and phase by a comb fit, and the pulse at an instant.
++enum ProfileBeatMath {
++    /// The 10th and 98th percentiles: the envelope's floor and ceiling.
++    static func range(_ x: [Float]) -> (lo: Float, hi: Float) {
++        let sorted = x.sorted()
++        return (sorted[sorted.count / 10], sorted[sorted.count * 98 / 100])
++    }
++
++    static func normalized(_ value: Float, _ range: (lo: Float, hi: Float)) -> Float {
++        return min(max((value - range.lo) / max(range.hi - range.lo, 1e-3), 0.0), 1.0)
++    }
++
++    /// One step of an attack/release envelope at `rate` frames a second.
++    static func smoothStep(_ v: Float, _ x: Float, attack: Double, release: Double, rate: Double) -> Float {
++        let up = Float(1.0 - exp(-1.0 / (attack * rate)))
++        let down = Float(1.0 - exp(-1.0 / (release * rate)))
++        return v + (x - v) * (x > v ? up : down)
++    }
++
++    /// Onsets: the flux above its half-second mean, normalised by its 99th percentile.
++    static func onsetEnvelope(_ flux: [Float], rate: Double) -> [Float] {
++        let span = Int(rate * 0.5)
++        var prefix = [Double](repeating: 0.0, count: flux.count + 1)
++        for i in flux.indices {
++            prefix[i + 1] = prefix[i] + Double(flux[i])
++        }
++        var onset = [Float](repeating: 0.0, count: flux.count)
++        for i in flux.indices {
++            let a = max(0, i - span)
++            let b = min(flux.count, i + span + 1)
++            let mean = Float((prefix[b] - prefix[a]) / Double(b - a))
++            onset[i] = max(0.0, flux[i] - mean)
++        }
++        let peak = onset.sorted()[onset.count * 99 / 100]
++        return onset.map { min($0 / max(peak, 1e-6), 1.5) }
++    }
++
++    static func at(_ onset: [Float], _ x: Double) -> Float {
++        let i = Int(floor(x))
++        guard i >= 0, i + 1 < onset.count else {
++            return 0.0
++        }
++        let f = Float(x - Double(i))
++        return onset[i] * (1.0 - f) + onset[i + 1] * f
++    }
++
++    /// The tempo's lag in frames: autocorrelation over 70-180 bpm, weighted towards 120.
++    static func tempoLag(_ onset: [Float], rate: Double) -> Int? {
++        var best = 0.0
++        var bestLag = 0
++        let minLag = Int(60.0 * rate / 180.0)
++        let maxLag = Int(60.0 * rate / 70.0)
++        guard minLag < maxLag else {
++            return nil
++        }
++        for lag in minLag ... maxLag where lag < onset.count {
++            var sum = 0.0
++            for i in 0 ..< (onset.count - lag) {
++                sum += Double(onset[i] * onset[i + lag])
++            }
++            let bpm = 60.0 * rate / Double(lag)
++            let weight = exp(-0.5 * pow(log2(bpm / 120.0) / 1.0, 2.0))
++            if sum * weight > best {
++                best = sum * weight
++                bestLag = lag
++            }
++        }
++        return bestLag > 0 ? bestLag : nil
++    }
++
++    /// The period and the phase (frames) by a comb fit around the lag.
++    static func combFit(_ onset: [Float], lag: Int) -> (period: Double, phase: Double) {
++        var period = Double(lag)
++        var phase = 0.0
++        var score = -1.0
++        var p = Double(lag) - 1.0
++        while p <= Double(lag) + 1.0 {
++            var phi = 0.0
++            while phi < p {
++                var s = 0.0
++                var x = phi
++                while x < Double(onset.count - 1) {
++                    s += Double(ProfileBeatMath.at(onset, x))
++                    x += p
++                }
++                if s > score {
++                    score = s
++                    period = p
++                    phase = phi
++                }
++                phi += 0.5
++            }
++            p += 0.01
++        }
++        return (period, phase)
++    }
++
++    /// A beat's accent: the strong beat of its bar at full, the others at 0.7, by the onset's strength there.
++    static func accent(isBarStart: Bool, strength: Float) -> Float {
++        return (isBarStart ? 1.0 : 0.7) * (0.55 + 0.45 * strength)
++    }
++
++    /// The pulse at `t` (`Analysis.sample`): `beatTimes`/`accents` up to the beat at or before `t` (index `last`), `step`
++    /// that beat's number.
++    static func pulse(at t: Double, bass: Double, energy: Double, beatTimes: [Double], accents: [Float], last lo: Int, step: Double, period: Double) -> ProfileMusicPulse {
++        var pulse = ProfileMusicPulse()
++        pulse.bass = bass
++        pulse.energy = energy
++        let since = t - beatTimes[lo]
++        let loud = 0.35 + 0.65 * pulse.energy
++        pulse.since = since
++        pulse.accent = Double(accents[lo]) * loud
++        pulse.recent = (0 ..< 3).compactMap { j in
++            lo - j >= 0 ? ProfileMusicPulse.Hit(since: t - beatTimes[lo - j], accent: Double(accents[lo - j]) * loud) : nil
++        }
++        func shape(_ s: Double) -> Double {
++            let rise = min(s / 0.08, 1.0)
++            return rise * rise * (3.0 - 2.0 * rise) * exp(-max(s - 0.08, 0.0) / 0.28)
++        }
++        var beat = shape(since) * pulse.accent
++        if lo > 0 {
++            beat += shape(since + period) * Double(accents[lo - 1]) * loud
++        }
++        pulse.beat = min(beat, 1.0)
++        let phase = min(max(since / period, 0.0), 1.0)
++        pulse.step = step + phase
++        let skewed = phase + 0.17 * sin(Double.pi * phase)
++        let s = sin(Double.pi * skewed)
++        pulse.surge = s * s * pulse.accent
++        return pulse
++    }
++}
++
++/// A whole track's beat analysis (slice 8c, F §6.5): the prototype's `Analysis` (`Music.swift:300-506`), ported line for
++/// line over the stream's frames (`AudioFeatureExtractor`). The app analyses the music live as the player plays it
++/// (`ProfileMusicLiveAnalysis`); this is the reference the tests check the steps against.
++public final class ProfileMusicAnalysis {
++    /// Frames a second.
++    public let rate: Double
++    public let bass: [Float]
++    public let energy: [Float]
++    /// Seconds.
++    public let beats: [Double]
++    public let accents: [Float]
++    public let tempo: Double
++
++    /// Seconds of music the analysis read.
++    public var duration: Double {
++        return Double(self.bass.count) / self.rate
++    }
++
++    /// Whether `t` (seconds into the track) is inside the analysed music. A second before the start counts: the track's
++    /// first moments less the output latency are before zero (8c fix-wave review N1), and `sample(at:)` reads silence there.
++    public func covers(_ t: Double) -> Bool {
++        return t >= -1.0 && t <= self.duration
++    }
++
++    /// The whole track at once (the tests' click tracks).
++    public convenience init?(samples: [Float], sampleRate: Double) {
++        guard let extractor = AudioFeatureExtractor(sampleRate: sampleRate) else {
++            return nil
++        }
++        let frames = samples.withUnsafeBufferPointer { extractor.append($0) }
++        self.init(bassDB: frames.map(\.bassDB), levelDB: frames.map(\.levelDB), flux: frames.map(\.flux), rate: extractor.framesPerSecond)
++    }
++
++    init?(bassDB: [Float], levelDB: [Float], flux: [Float], rate: Double) {
++        guard flux.count > 200 else {
++            return nil
++        }
++        self.rate = rate
++        func smooth(_ x: [Float], attack: Double, release: Double) -> [Float] {
++            var y = x
++            var v: Float = 0.0
++            for i in x.indices {
++                v = ProfileBeatMath.smoothStep(v, x[i], attack: attack, release: release, rate: rate)
++                y[i] = v
++            }
++            return y
++        }
++        let bassRange = ProfileBeatMath.range(bassDB)
++        let levelRange = ProfileBeatMath.range(levelDB)
++        let bass = smooth(bassDB.map { ProfileBeatMath.normalized($0, bassRange) }, attack: 0.02, release: 0.18)
++        self.bass = bass
++        self.energy = smooth(levelDB.map { ProfileBeatMath.normalized($0, levelRange) }, attack: 0.05, release: 0.4)
++
++        let onset = ProfileBeatMath.onsetEnvelope(flux, rate: rate)
++        guard let lag = ProfileBeatMath.tempoLag(onset, rate: rate) else {
++            return nil
++        }
++        let (period, phase) = ProfileBeatMath.combFit(onset, lag: lag)
++        self.tempo = 60.0 * rate / period
++
++        var beats: [Double] = []
++        var strength: [Float] = []
++        var x = phase
++        while x < Double(onset.count - 1) {
++            beats.append(x / rate)
++            strength.append(min(max(ProfileBeatMath.at(onset, x), ProfileBeatMath.at(onset, x - 1), ProfileBeatMath.at(onset, x + 1)), 1.0))
++            x += period
++        }
++        // The strong beat of each bar: the one of four with the most bass.
++        var barPhase = 0
++        var barBest: Float = -1.0
++        for b in 0 ..< 4 {
++            var s: Float = 0.0
++            for i in stride(from: b, to: beats.count, by: 4) {
++                s += bass[min(Int(beats[i] * rate), bass.count - 1)]
++            }
++            if s > barBest {
++                barBest = s
++                barPhase = b
++            }
++        }
++        self.beats = beats
++        self.accents = beats.indices.map { i in
++            ProfileBeatMath.accent(isBarStart: i % 4 == barPhase, strength: strength[i])
++        }
++    }
++
++    /// The music at `t` seconds into the track (`Analysis.sample`).
++    public func sample(at t: Double) -> ProfileMusicPulse {
++        var pulse = ProfileMusicPulse()
++        let x = t * self.rate
++        let i = Int(x)
++        guard i >= 0, i + 1 < self.bass.count, !self.beats.isEmpty else {
++            return pulse
++        }
++        let f = Float(x - Double(i))
++        pulse.bass = Double(self.bass[i] * (1.0 - f) + self.bass[i + 1] * f)
++        pulse.energy = Double(self.energy[i] * (1.0 - f) + self.energy[i + 1] * f)
++        if t < self.beats[0] {
++            return pulse
++        }
++        var lo = 0
++        var hi = self.beats.count - 1
++        while lo < hi {
++            let mid = (lo + hi + 1) / 2
++            if self.beats[mid] <= t {
++                lo = mid
++            } else {
++                hi = mid - 1
++            }
++        }
++        return ProfileBeatMath.pulse(at: t, bass: pulse.bass, energy: pulse.energy, beatTimes: self.beats, accents: self.accents, last: lo, step: Double(lo), period: 60.0 / self.tempo)
++    }
++}
++
++/// The music analysed as it plays (the user's decision of 2026-11-13: no second decode of the track; the player hands
++/// over its frames on demand, `MediaPlayer.audioFeatureEvents`). The player decodes ahead of what is heard, so the frames
++/// arrive before their time. It keeps the last 24 s; every second it fits the tempo and the phase on the last 10 s.
++/// - The grid stays continuous under the position: a fit within 4 % of the tempo moves the period and the phase only
++///   30 % of the way, keeping the beat nearest the newest frame where it was; a different tempo is taken once two fits
++///   agree on it.
++/// - The bass and the energy are smoothed as the frames arrive, against a normalisation re-fitted each second and eased,
++///   so they do not step.
++/// - A jump in the stream's time (a seek, a new track) starts over.
++public final class ProfileMusicLiveAnalysis {
++    private struct Grid {
++        var period: Double
++        var anchor: Double
++        var anchorIndex: Int
++        var barPhase: Int
++
++        func index(at t: Double) -> Int {
++            return self.anchorIndex + Int(floor((t - self.anchor) / self.period + 1e-9))
++        }
++
++        func time(of k: Int) -> Double {
++            return self.anchor + Double(k - self.anchorIndex) * self.period
++        }
++    }
++
++    private static let keepSeconds = 24.0
++    private static let windowSeconds = 10.0
++    private static let interval = 1.0
++    /// How far ahead of what is heard the player decodes (its buffer's lead).
++    private static let lead = 2.0
++    /// About 2.4 s: the least a fit reads (the whole-track analysis's 200 frames, and a margin).
++    private static let minimumFrames = 210
++
++    public let framesPerSecond: Double
++    private var times: [Double] = []
++    private var bassDB: [Float] = []
++    private var levelDB: [Float] = []
++    private var flux: [Float] = []
++    /// The smoothed envelopes, from the first fit on (they need its normalisation).
++    private var bass: [Float] = []
++    private var energy: [Float] = []
++    private var bassRange: (lo: Float, hi: Float)?
++    private var levelRange: (lo: Float, hi: Float)?
++    private var bassValue: Float = 0.0
++    private var energyValue: Float = 0.0
++    private var grid: Grid?
++    private var pending: (period: Double, count: Int)?
++    /// The last fit's onsets: the beats' strengths.
++    private var onset: (start: Double, values: [Float])?
++    private var lastFitTime = -Double.infinity
++
++    public init(framesPerSecond: Double) {
++        self.framesPerSecond = framesPerSecond
++    }
++
++    /// The tempo the grid keeps (bpm), once there is one.
++    public var tempo: Double? {
++        return self.grid.map { 60.0 / $0.period }
++    }
++
++    public func reset() {
++        self.times.removeAll()
++        self.bassDB.removeAll()
++        self.levelDB.removeAll()
++        self.flux.removeAll()
++        self.bass.removeAll()
++        self.energy.removeAll()
++        self.bassRange = nil
++        self.levelRange = nil
++        self.bassValue = 0.0
++        self.energyValue = 0.0
++        self.grid = nil
++        self.pending = nil
++        self.onset = nil
++        self.lastFitTime = -Double.infinity
++    }
++
++    /// The player's frames, in the stream's order.
++    public func append(_ frames: [AudioFeatureFrame]) {
++        let rate = self.framesPerSecond
++        for frame in frames {
++            if let last = self.times.last {
++                let dt = frame.time - last
++                if dt <= 0.5 / rate || dt > 0.25 {
++                    self.reset()
++                }
++            }
++            self.times.append(frame.time)
++            self.bassDB.append(frame.bassDB)
++            self.levelDB.append(frame.levelDB)
++            self.flux.append(frame.flux)
++            self.smoothPending()
++        }
++        // Keep the last 24 s, dropped in blocks.
++        let keep = Int(ProfileMusicLiveAnalysis.keepSeconds * rate)
++        if self.times.count > keep + 256 {
++            let drop = self.times.count - keep
++            self.times.removeFirst(drop)
++            self.bassDB.removeFirst(drop)
++            self.levelDB.removeFirst(drop)
++            self.flux.removeFirst(drop)
++            self.bass.removeFirst(min(drop, self.bass.count))
++            self.energy.removeFirst(min(drop, self.energy.count))
++        }
++        if let last = self.times.last, last - self.lastFitTime >= ProfileMusicLiveAnalysis.interval, self.times.count >= ProfileMusicLiveAnalysis.minimumFrames {
++            self.fit()
++        }
++    }
++
++    /// Smooths the frames not smoothed yet, once a normalisation exists.
++    private func smoothPending() {
++        guard let bassRange = self.bassRange, let levelRange = self.levelRange else {
++            return
++        }
++        let rate = self.framesPerSecond
++        while self.bass.count < self.times.count {
++            let i = self.bass.count
++            self.bassValue = ProfileBeatMath.smoothStep(self.bassValue, ProfileBeatMath.normalized(self.bassDB[i], bassRange), attack: 0.02, release: 0.18, rate: rate)
++            self.energyValue = ProfileBeatMath.smoothStep(self.energyValue, ProfileBeatMath.normalized(self.levelDB[i], levelRange), attack: 0.05, release: 0.4, rate: rate)
++            self.bass.append(self.bassValue)
++            self.energy.append(self.energyValue)
++        }
++    }
++
++    private func fit() {
++        let rate = self.framesPerSecond
++        let end = self.times.count
++        let start = max(0, end - Int(ProfileMusicLiveAnalysis.windowSeconds * rate))
++        let now = self.times[end - 1]
++        self.lastFitTime = now
++
++        // The normalisation over everything kept, eased after the first.
++        let bassRange = ProfileBeatMath.range(self.bassDB)
++        let levelRange = ProfileBeatMath.range(self.levelDB)
++        if let current = self.bassRange, let currentLevel = self.levelRange {
++            self.bassRange = (current.lo + (bassRange.lo - current.lo) * 0.3, current.hi + (bassRange.hi - current.hi) * 0.3)
++            self.levelRange = (currentLevel.lo + (levelRange.lo - currentLevel.lo) * 0.3, currentLevel.hi + (levelRange.hi - currentLevel.hi) * 0.3)
++        } else {
++            self.bassRange = bassRange
++            self.levelRange = levelRange
++            self.smoothPending()
++        }
++
++        let onset = ProfileBeatMath.onsetEnvelope(Array(self.flux[start ..< end]), rate: rate)
++        let windowStart = self.times[start]
++        self.onset = (windowStart, onset)
++        guard let lag = ProfileBeatMath.tempoLag(onset, rate: rate) else {
++            return
++        }
++        let (periodFrames, phaseFrames) = ProfileBeatMath.combFit(onset, lag: lag)
++        let period = periodFrames / rate
++        let anchor = windowStart + phaseFrames / rate
++        // The player decodes about 2 s ahead of what is heard: the grid is kept continuous there, under the playhead, not
++        // at the newest frame (the live beat review's M2).
++        let isNew = self.grid == nil
++        self.updateGrid(period: period, anchor: anchor, now: max(windowStart, now - ProfileMusicLiveAnalysis.lead))
++
++        // The strong beat of each bar: the one of four with the most bass, over the window.
++        if var grid = self.grid {
++            var sums: [Float] = [0.0, 0.0, 0.0, 0.0]
++            let first = grid.index(at: windowStart) + 1
++            let last = grid.index(at: now)
++            if first <= last {
++                for k in first ... last {
++                    if let i = self.frameIndex(at: grid.time(of: k)), i < self.bass.count {
++                        sums[((k % 4) + 4) % 4] += self.bass[i]
++                    }
++                }
++            }
++            // The strong beat moves only for a clearly stronger one (15 %), so the accent does not hop between fits (M3).
++            let best = sums.indices.max(by: { sums[$0] < sums[$1] }) ?? 0
++            if isNew || sums[best] > sums[grid.barPhase] * 1.15 {
++                grid.barPhase = best
++            }
++            self.grid = grid
++        }
++    }
++
++    private func updateGrid(period: Double, anchor: Double, now: Double) {
++        guard var grid = self.grid else {
++            self.grid = Grid(period: period, anchor: anchor, anchorIndex: 0, barPhase: 0)
++            self.pending = nil
++            return
++        }
++        let k = grid.index(at: now)
++        let beat = grid.time(of: k)
++        if abs(period / grid.period - 1.0) < 0.04 {
++            // The fit's beat nearest the grid's, and the grid moved 30 % of the way to it.
++            let fitted = anchor + ((beat - anchor) / period).rounded() * period
++            grid.period += (period - grid.period) * 0.3
++            grid.anchor = beat + (fitted - beat) * 0.3
++            grid.anchorIndex = k
++            self.grid = grid
++            self.pending = nil
++        } else {
++            if let pending = self.pending, abs(period / pending.period - 1.0) < 0.04 {
++                self.pending = (period, pending.count + 1)
++            } else {
++                self.pending = (period, 1)
++            }
++            if let pending = self.pending, pending.count >= 2 {
++                // A new tempo: the fit's grid from its beat at or before now, the count going on.
++                let fitted = anchor + ((now - anchor) / period).rounded(.down) * period
++                self.grid = Grid(period: period, anchor: fitted, anchorIndex: k, barPhase: grid.barPhase)
++                self.pending = nil
++            }
++        }
++    }
++
++    /// The frame at or before `t`.
++    private func frameIndex(at t: Double) -> Int? {
++        guard let first = self.times.first, t >= first else {
++            return nil
++        }
++        var lo = 0
++        var hi = self.times.count - 1
++        while lo < hi {
++            let mid = (lo + hi + 1) / 2
++            if self.times[mid] <= t {
++                lo = mid
++            } else {
++                hi = mid - 1
++            }
++        }
++        return lo
++    }
++
++    private func strength(at t: Double) -> Float {
++        guard let onset = self.onset else {
++            return 0.5
++        }
++        let x = (t - onset.start) * self.framesPerSecond
++        guard x >= 0.0, x < Double(onset.values.count - 1) else {
++            return 0.5
++        }
++        return min(max(ProfileBeatMath.at(onset.values, x), ProfileBeatMath.at(onset.values, x - 1), ProfileBeatMath.at(onset.values, x + 1)), 1.0)
++    }
++
++    /// The music at `t` seconds into the stream; nil where nothing is known (before the first fit, outside the frames
++    /// kept, before a seek's place has its own music).
++    public func sample(at t: Double) -> ProfileMusicPulse? {
++        guard let grid = self.grid, let i = self.frameIndex(at: t), i + 1 < self.bass.count else {
++            return nil
++        }
++        let f = Float(min(max((t - self.times[i]) / max(self.times[i + 1] - self.times[i], 1e-6), 0.0), 1.0))
++        let bass = Double(self.bass[i] * (1.0 - f) + self.bass[i + 1] * f)
++        let energy = Double(self.energy[i] * (1.0 - f) + self.energy[i + 1] * f)
++        let k = grid.index(at: t)
++        let first = self.times[0]
++        // The beat at or before `t` and the two before it, while they are in the music kept.
++        var beatTimes: [Double] = []
++        var accents: [Float] = []
++        for j in (k - 2) ... k {
++            let time = grid.time(of: j)
++            if time < first {
++                continue
++            }
++            beatTimes.append(time)
++            accents.append(ProfileBeatMath.accent(isBarStart: ((j % 4) + 4) % 4 == grid.barPhase, strength: self.strength(at: time)))
++        }
++        if beatTimes.isEmpty {
++            var pulse = ProfileMusicPulse()
++            pulse.bass = bass
++            pulse.energy = energy
++            return pulse
++        }
++        return ProfileBeatMath.pulse(at: t, bass: bass, energy: energy, beatTimes: beatTimes, accents: accents, last: beatTimes.count - 1, step: Double(k), period: grid.period)
++    }
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/MetalResources/ProfileClubLight.metal b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/MetalResources/ProfileClubLight.metal
+new file mode 100644
+index 0000000..18fa3bb
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/MetalResources/ProfileClubLight.metal
+@@ -0,0 +1,92 @@
++#include <metal_stdlib>
++using namespace metal;
++
++// The night club (slice 8c, F §2.7): the prototype's `liquid::club` / `clubLight` (`Blob.metal:805-843`). Over the
++// backdrop, under the gifts and the photo: the backdrop dims by `club · (0.5 − 0.14 · bass)` (the alpha), each drop throws
++// a pool of its colour 2.6 times its radius wide, and on the beat the drops' mixed colour flashes behind the avatar.
++// Premultiplied: the light adds, the alpha darkens what is under it.
++
++struct ProfileClubRasterizerData {
++    float4 position [[position]];
++    float2 localPosition;
++};
++
++constant static float2 profileClubQuadVertices[6] = {
++    float2(0.0, 0.0),
++    float2(1.0, 0.0),
++    float2(0.0, 1.0),
++    float2(1.0, 0.0),
++    float2(0.0, 1.0),
++    float2(1.0, 1.0)
++};
++
++vertex ProfileClubRasterizerData profileClubVertex(
++    constant float4 &rect [[buffer(0)]],
++    constant float2 &resolution [[buffer(1)]],
++    uint vertexID [[vertex_id]]
++) {
++    float2 quadVertex = profileClubQuadVertices[vertexID];
++    ProfileClubRasterizerData out;
++    float2 position = rect.xy + quadVertex * rect.zw;
++    out.position = float4(-1.0 + position.x * 2.0, -1.0 + position.y * 2.0, 0.0, 1.0);
++    out.localPosition = float2(quadVertex.x, 1.0 - quadVertex.y) * resolution;
++    return out;
++}
++
++/// `avatar`: the avatar's centre (points, in the layer), its radius, `club`. `music`: the beat, the bass, pixels per point.
++/// `fallback`: the flash's colour without gifts. `drops`: seven numbers a drop (x, y, radius, r, g, b, glow).
++struct ProfileClubParams {
++    float4 avatar;
++    float4 music;
++    float4 fallback;
++};
++
++fragment half4 profileClubFragment(
++    ProfileClubRasterizerData in [[stage_in]],
++    constant ProfileClubParams &params [[buffer(0)]],
++    constant float *drops [[buffer(1)]],
++    constant int &count [[buffer(2)]]
++) {
++    float2 screen = in.localPosition / params.music.z;
++    float club = params.avatar.w;
++    float beat = params.music.x;
++    float bass = params.music.y;
++    // Half dark; a third less on the bass.
++    float dim = club * (0.5 - 0.14 * bass);
++    float3 light = float3(0.0);
++    float3 mixed = float3(0.0);
++    float total = 0.0;
++    for (int i = 0; i + 6 < count; i += 7) {
++        float2 p = float2(drops[i], drops[i + 1]);
++        float rr = drops[i + 2];
++        if (rr < 0.5) {
++            continue;
++        }
++        float3 tint = float3(drops[i + 3], drops[i + 4], drops[i + 5]);
++        mixed += tint;
++        total += 1.0;
++        float reach = rr * 2.6;
++        float far = distance_squared(screen, p);
++        if (far > 9.0 * reach * reach) {
++            continue;
++        }
++        float lit = drops[i + 6];
++        light += tint * exp(-far / (reach * reach)) * (0.1 + 0.32 * lit);
++    }
++    mixed = total > 0.0 ? mixed / total : params.fallback.rgb;
++    float r = distance(screen, params.avatar.xy) / max(params.avatar.z, 1.0);
++    if (beat > 0.001 && r < 8.0) {
++        light += mixed * exp(-r * r * 0.2) * 0.22 * beat;
++    }
++    float3 color = light * club;
++#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
++    uint2 pixel = uint2(in.localPosition);
++    uint hash = (pixel.x * 0x8da6b343u) ^ (pixel.y * 0xd8163841u);
++    hash ^= hash >> 16;
++    hash *= 0x7feb352du;
++    hash ^= hash >> 15;
++    float noise = float(hash & 65535u) * (1.0 / 65536.0) - 0.5;
++    color = max(color + noise / 255.0, 0.0);
++#endif
++    return half4(half3(color), half(dim));
++}
+diff --git a/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/MetalResources/ProfileGiftDrop.metal b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/MetalResources/ProfileGiftDrop.metal
+new file mode 100644
+index 0000000..6b493e7
+--- /dev/null
++++ b/submodules/telegram-ios/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/MetalResources/ProfileGiftDrop.metal
+@@ -0,0 +1,430 @@
++#include <metal_stdlib>
++using namespace metal;
++
++// A gift's glass drop (slice 8a, F §2.8, §6.2): the prototype's `Blob.metal` (`liquid::drop`, `smoke`, `stars`,
++// `glassWindow`'s drop terms, `glassFront`), ported without the lens: the body is drawn over the scene as it is,
++// unrefracted (spec §2.5). The gift's sticker is a layer of its own between the body and the front, so the body carries
++// the stars behind the gift and the front those before it. Both write premultiplied colour.
++
++struct ProfileGiftDropRasterizerData {
++    float4 position [[position]];
++    float2 localPosition;
++};
++
++constant static float2 profileGiftDropQuadVertices[6] = {
++    float2(0.0, 0.0),
++    float2(1.0, 0.0),
++    float2(0.0, 1.0),
++    float2(1.0, 0.0),
++    float2(0.0, 1.0),
++    float2(1.0, 1.0)
++};
++
++vertex ProfileGiftDropRasterizerData profileGiftDropVertex(
++    constant float4 &rect [[buffer(0)]],
++    constant float2 &resolution [[buffer(1)]],
++    uint vertexID [[vertex_id]]
++) {
++    float2 quadVertex = profileGiftDropQuadVertices[vertexID];
++    ProfileGiftDropRasterizerData out;
++    float2 position = rect.xy + quadVertex * rect.zw;
++    out.position = float4(-1.0 + position.x * 2.0, -1.0 + position.y * 2.0, 0.0, 1.0);
++    out.localPosition = float2(quadVertex.x, 1.0 - quadVertex.y) * resolution;
++    return out;
++}
++
++/// `geometry`: the drop's centre in the layer (points), radius, pixels per point. `motion`: time, the flow's phase, the
++/// edge's wobble, the shade behind the avatar. `pullSquash`: the liquid's pull, a neighbour's dent. `tint`: the gift's
++/// colour, `fill` (1, up to 2.2 held). `extra`: glow, whether the atlas has the symbol.
++struct ProfileGiftDropParams {
++    float4 geometry;
++    float4 motion;
++    float4 pullSquash;
++    float4 tint;
++    float4 extra;
++};
++
++namespace profileGift {
++
++float hash(float2 p) {
++    p = fract(p * float2(123.34, 456.21));
++    p += dot(p, p + 45.32);
++    return fract(p.x * p.y);
++}
++
++float noise(float2 p) {
++    float2 i = floor(p);
++    float2 f = fract(p);
++    float2 u = f * f * (3.0 - 2.0 * f);
++    return mix(mix(hash(i), hash(i + float2(1, 0)), u.x), mix(hash(i + float2(0, 1)), hash(i + float2(1, 1)), u.x), u.y);
++}
++
++float fbm(float2 p) {
++    float sum = 0.0;
++    float amp = 0.5;
++    const float2x2 turn = float2x2(1.6, 1.2, -1.2, 1.6);
++    for (int k = 0; k < 3; k++) {
++        sum += amp * noise(p);
++        p = turn * p + float2(1.7, 9.2);
++        amp *= 0.5;
++    }
++    return sum;
++}
++
++/// The edge's breathing by angle (`Blob.metal:62-68`).
++float edge(float a, float phase, float wobble) {
++    float k = 0.050 * sin(2.0 * a + 0.90 * phase)
++            + 0.032 * sin(3.0 * a - 1.30 * phase + 1.0)
++            + 0.008 * sin(4.0 * a + 1.70 * phase + 2.0);
++    return 1.0 + wobble * k;
++}
++
++struct Drop {
++    float2 p;
++    float d;
++    float rho;
++    float r;
++    float follow;
++    float2 side;
++    float stretch;
++};
++
++/// The drop's shape at a point (`liquid::drop`, `Blob.metal:200-243`): stretched along the pull, a neighbour's dent, the
++/// breathing edge; the distance to the edge in screen points, so the rim stays a pixel however it is pulled.
++Drop drop(float2 q, float radius, float flow, float wobble, float2 pull, float2 squash) {
++    Drop s;
++    float pullLength = length(pull);
++    float2 way = pullLength > 0.01 ? pull / pullLength : float2(1.0, 0.0);
++    s.side = float2(-way.y, way.x);
++    s.stretch = min(pullLength / radius, 0.8);
++    s.follow = 0.45;
++    float st = s.stretch;
++    float along = 1.0 + 0.7 * st;
++    float across = 1.0 + 0.3 * st;
++    float u = (dot(q, way) - s.follow * pullLength) / radius;
++    float ur = u / along;
++    ur -= 0.12 * st * ur * ur;
++    float vr = dot(q, s.side) / radius * across;
++    s.p = (ur * way + vr * s.side) * radius;
++    float ju = (1.0 - 0.24 * st * ur) / along;
++    float jv = across;
++    float dent = length(squash);
++    if (dent > 0.001) {
++        float2 toward = squash / dent;
++        float bumpAlong = dot(s.p, toward) / radius;
++        float bump = smoothstep(0.2, 1.0, bumpAlong);
++        s.p += toward * radius * dent * (1.6 * bump) - s.p * dent * 0.25;
++    }
++    float len = length(s.p);
++    s.r = radius * edge(atan2(s.p.y, s.p.x), flow, wobble);
++    float2 n = len > 1e-3 ? s.p / len : float2(0.0, -1.0);
++    float grad = max(length(float2(dot(n, way) * ju, dot(n, s.side) * jv)), 0.3);
++    s.d = (len - s.r) / grad;
++    s.rho = saturate(len / s.r);
++    return s;
++}
++
++float edgeCoverage(float distance) {
++    float width = max(fwidth(distance), 1e-4);
++    return 1.0 - smoothstep(-width, width, distance);
++}
++
++/// The haze at a point: how much, and its shade (`liquid::smoke`).
++float smoke(float2 p, float radius, float flow, float rho, float3 tint, thread float3 &color) {
++    float2 uv = p / radius;
++    float drift = flow * 0.35;
++    float2 warp = float2(fbm(uv * 1.7 + float2(0.0, drift)), fbm(uv * 1.7 + float2(5.2, -drift)));
++    float cloud = smoothstep(0.35, 0.80, fbm(uv * 2.2 + warp * 1.5 - drift * 0.6));
++    color = mix(tint, mix(tint, float3(1.0), 0.18), warp.y);
++    float rim = smoothstep(0.30, 1.0, rho);
++    return saturate(pow(rim, 1.6) * 0.75 + cloud * (0.30 + 0.45 * rho));
++}
++
++/// The snow globe's stars, behind or before the gift (`liquid::stars`): the symbol's white silhouette from the atlas (64,
++/// 32 and 16 px levels in a row, 2 px apart) over a soft halo of the gift's colour.
++void stars(float2 e, constant float *data, int count, texture2d<half> icon, float hasIcon, float3 tint, float scale, int layer, thread float4 &out) {
++    constexpr sampler tex(filter::linear, address::clamp_to_edge);
++    out = float4(0.0);
++    for (int i = 0; i + 7 < count; i += 8) {
++        if ((data[i + 7] > 0.5 ? 1 : 0) != layer) {
++            continue;
++        }
++        float size = data[i + 2];
++        float2 d = e - float2(data[i], data[i + 1]);
++        float reach = size * 1.3;
++        if (abs(d.x) > reach || abs(d.y) > reach) {
++            continue;
++        }
++        float h = saturate(1.0 - length(d) / reach);
++        float haloA = data[i + 6] * h * h;
++        float cs = data[i + 3];
++        float sn = data[i + 4];
++        float2 local = float2(cs * d.x + sn * d.y, -sn * d.x + cs * d.y) / size + 0.5;
++        float iconA = 0.0;
++        if (hasIcon > 0.5 && all(local > 0.0) && all(local < 1.0)) {
++            float px = size * scale;
++            float levelSize = px > 32.0 ? 64.0 : (px > 16.0 ? 32.0 : 16.0);
++            float levelX = px > 32.0 ? 0.0 : (px > 16.0 ? 66.0 : 100.0);
++            float2 texel = 0.5 + local * (levelSize - 1.0);
++            float2 uv = float2((levelX + texel.x) / 118.0, texel.y / 64.0);
++            iconA = float(icon.sample(tex, uv).a) * data[i + 5];
++        }
++        float4 star = float4(tint * haloA, haloA);
++        star = float4(iconA) + star * (1.0 - iconA);
++        out = star + out * (1.0 - star.a);
++    }
++}
++
++}  // namespace profileGift
++
++/// The drop's body: the haze over the scene as it is, the shade behind the avatar, the glow, the halo, and the stars
++/// behind the gift (`glassWindow`'s drop terms, `Blob.metal:945-998`, without the lens).
++fragment half4 profileGiftDropBodyFragment(
++    ProfileGiftDropRasterizerData in [[stage_in]],
++    constant ProfileGiftDropParams &params [[buffer(0)]],
++    constant float *starData [[buffer(1)]],
++    constant int &starCount [[buffer(2)]],
++    texture2d<half> icon [[texture(0)]]
++) {
++    float scale = params.geometry.w;
++    float2 q = in.localPosition / scale - params.geometry.xy;
++    float radius = params.geometry.z;
++    float time = params.motion.x;
++    float flow = params.motion.y;
++    float wobble = params.motion.z;
++    float dim = params.motion.w;
++    float2 pull = params.pullSquash.xy;
++    float2 squash = params.pullSquash.zw;
++    float3 tint = params.tint.rgb;
++    float fill = params.tint.w;
++    float glow = params.extra.x;
++
++    profileGift::Drop s = profileGift::drop(q, radius, flow, wobble, pull, squash);
++    float inside = profileGift::edgeCoverage(s.d);
++    float haloWidth = clamp(radius * 0.12, 2.0, 4.5);
++    if (s.d > haloWidth * 5.0) {
++        return half4(0.0);
++    }
++    float halo = exp(-max(s.d, 0.0) / (haloWidth * (1.0 + 1.2 * glow))) * (0.18 + 0.18 * glow) * (1.0 - inside);
++#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
++    halo *= 1.0 - smoothstep(haloWidth * 3.0, haloWidth * 5.0, s.d);
++#endif
++    if (inside <= 0.0) {
++        return half4(half3(tint * halo), half(halo));
++    }
++    float rho = s.rho;
++    float3 smokeColor;
++    float amount = profileGift::smoke(s.p, radius, flow, rho, tint, smokeColor);
++    // The scene behind mixed towards the smoke, then shaded behind the avatar, as an overlay over the scene.
++    float a = min(amount * 0.9 * fill, 0.95);
++    float3 color = smokeColor * a * (1.0 - dim);
++    float alpha = 1.0 - (1.0 - a) * (1.0 - dim);
++    // The liquid glows with its own colour, thicker at the middle.
++    color += smokeColor * glow * (0.07 + 0.11 * (1.0 - rho * rho));
++
++    // The stars behind the gift: they float with the gift, as its middle does (`glassFront`, `Blob.metal:395-405`).
++    float2 e = q - pull * s.follow;
++    e += s.side * dot(e, s.side) * 0.1 * s.stretch;
++    e *= 0.98 + 0.02 * rho * rho;
++    e += float2(sin(s.p.y / radius * 2.8 + time * 1.1), cos(s.p.x / radius * 2.5 + time * 0.9)) * radius * 0.01;
++    float4 back;
++    profileGift::stars(e, starData, starCount, icon, params.extra.y, tint, scale, 0, back);
++    // The smoke before the gift veils them a little.
++    float veil = min(amount * 0.45 * fill, 0.7);
++    back.rgb = mix(back.rgb, smokeColor * back.a, veil);
++    color = back.rgb + color * (1.0 - back.a);
++    alpha = back.a + alpha * (1.0 - back.a);
++
++    float3 bodyColor = color * inside + tint * halo;
++    float bodyAlpha = alpha * inside + halo;
++#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
++    bodyAlpha = max(bodyAlpha, max(bodyColor.r, max(bodyColor.g, bodyColor.b)));
++#endif
++    return half4(half3(bodyColor), half(bodyAlpha));
++}
++
++/// The drop's front, over the gift's sticker: the stars before the gift, the glass in points (a thin rim lit from the top
++/// left, the groove under it, the glint, the oval specular, the bounce, the fresnel), the shade below and the glow
++/// (`glassFront`, `Blob.metal:377-484`, without the gift's texture).
++fragment half4 profileGiftDropFrontFragment(
++    ProfileGiftDropRasterizerData in [[stage_in]],
++    constant ProfileGiftDropParams &params [[buffer(0)]],
++    constant float *starData [[buffer(1)]],
++    constant int &starCount [[buffer(2)]],
++    texture2d<half> icon [[texture(0)]]
++) {
++    float scale = params.geometry.w;
++    float2 q = in.localPosition / scale - params.geometry.xy;
++    float radius = params.geometry.z;
++    float time = params.motion.x;
++    float flow = params.motion.y;
++    float wobble = params.motion.z;
++    float dim = params.motion.w;
++    float2 pull = params.pullSquash.xy;
++    float2 squash = params.pullSquash.zw;
++    float3 tint = params.tint.rgb;
++    float fill = params.tint.w;
++    float glow = params.extra.x;
++
++    profileGift::Drop s = profileGift::drop(q, radius, flow, wobble, pull, squash);
++    float inside = profileGift::edgeCoverage(s.d);
++    if (inside <= 0.0) {
++        return half4(0.0);
++    }
++    float rho = s.rho;
++
++    float2 e = q - pull * s.follow;
++    e += s.side * dot(e, s.side) * 0.1 * s.stretch;
++    e *= 0.98 + 0.02 * rho * rho;
++    e += float2(sin(s.p.y / radius * 2.8 + time * 1.1), cos(s.p.x / radius * 2.5 + time * 0.9)) * radius * 0.01;
++    float4 front;
++    profileGift::stars(e, starData, starCount, icon, params.extra.y, tint, scale, 1, front);
++    float giftAlpha = front.a;
++
++    float3 smokeColor;
++    float amount = profileGift::smoke(s.p, radius, flow, rho, tint, smokeColor);
++    float3 body = mix(front.rgb, smokeColor * giftAlpha, min(amount * 0.45 * fill, 0.7));
++
++    float edge = max(-s.d, 0.0);
++    float held = saturate(fill - 1.0);
++    float2 dir = normalize(s.p + float2(0.0, -1e-4));
++    float lit = saturate(dot(dir, normalize(float2(-0.55, -0.83))) * 0.5 + 0.5);
++    lit *= lit;
++    float width = mix(clamp(radius * 0.06, 1.3, 2.2), 2.0, held);
++    float rimMidpoint = width * 0.5;
++    float rimProfile = smoothstep(0.0, rimMidpoint, edge) * (1.0 - smoothstep(rimMidpoint, rimMidpoint + width, edge));
++    float rim = rimProfile * (0.06 + 0.2 * lit) * (1.0 - 0.35 * held);
++    float groove = smoothstep(width * 0.5, width, edge) * (1.0 - smoothstep(width, width * 2.7, edge));
++    float glint = smoothstep(width * 0.7, width * 1.3, edge) * (1.0 - smoothstep(width * 1.3, width * 3.0, edge)) * lit * lit * 0.1 * (1.0 - 0.6 * held);
++    float2 hq = s.p - float2(-0.42, -0.55) * s.r;
++    hq = float2(hq.x * 0.8 + hq.y * 0.6, -hq.x * 0.6 + hq.y * 0.8);
++    hq.x /= 1.5;
++    float hr = clamp(s.r * 0.1, 1.8, mix(5.0, 3.5, held));
++    float spec = exp(-dot(hq, hq) / (hr * hr)) * mix(0.22, 0.14, held);
++    float2 bq = s.p - float2(0.42, 0.52) * s.r;
++    float br = clamp(s.r * 0.22, 3.0, 10.0);
++    float bounce = exp(-dot(bq, bq) / (br * br)) * 0.05;
++    float fres = exp(-edge / 5.0) * 0.06 * (1.0 - 0.5 * held);
++    float shine = rim + glint + spec + bounce + fres;
++    float shade = 0.1 * rho * rho * saturate(dot(dir, float2(0.45, 0.89))) + 0.05 * groove * (1.0 - 0.6 * lit);
++
++    float3 color = (body + shine) * (1.0 - dim);
++    color += tint * glow * (0.18 * exp(-rho * rho * 2.5) + 0.04) * (1.0 - 0.7 * giftAlpha);
++    float colorAlpha = max(color.r, max(color.g, color.b));
++    float alpha = max(colorAlpha, 1.0 - (1.0 - giftAlpha) * (1.0 - shade));
++    return half4(half3(color * inside), half(alpha * inside));
++}
++
++/// The drops' light on round glass (slice 8a Task 6, F §2.8): the avatar's rim (`avatarRim`, `Blob.metal:606-640`) and a
++/// glass button's (`glassGlint`, `:642-684`). A drop nearby lights an arc of the edge on its side in its colour, a thin band
++/// at the edge and a soft wash inside. `shape`: the canvas's centre (points), the shape's half sides, its corner radius (a
++/// circle: half sides = radius = corner). `drops`: seven numbers a drop (x, y on the canvas, radius, r, g, b, strength).
++/// Drawn plus-lighter: the colour, with its brightest channel as alpha.
++struct ProfileGiftLightParams {
++    float4 shape;
++    float4 extra;
++};
++
++fragment half4 profileGiftLightFragment(
++    ProfileGiftDropRasterizerData in [[stage_in]],
++    constant ProfileGiftLightParams &params [[buffer(0)]],
++    constant float *drops [[buffer(1)]],
++    constant int &count [[buffer(2)]]
++) {
++    float scale = params.extra.x;
++    float isCircle = params.extra.y;
++    float2 position = in.localPosition / scale;
++    float2 center = params.shape.xy;
++    float2 halfSize = params.shape.zw;
++    float corner = params.extra.z;
++    float2 p = position - center;
++    float2 q = abs(p) - halfSize + corner;
++    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
++    float band = exp(-pow((sd + 0.9) / 1.1, 2.0));
++    float inner = exp(-max(-sd, 0.0) / 14.0) * (1.0 - smoothstep(-0.6, 0.2, sd));
++    if (band < 0.004 && inner < 0.004) {
++        return half4(0.0);
++    }
++    float2 s = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
++    float2 n;
++    if (isCircle > 0.5) {
++        n = p / max(length(p), 1e-3);
++    } else {
++        n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) * s : (q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y));
++    }
++    float3 light = float3(0.0);
++    float3 wash = float3(0.0);
++    for (int i = 0; i + 6 < count; i += 7) {
++        float3 tint = float3(drops[i + 3], drops[i + 4], drops[i + 5]);
++        float r = drops[i + 2];
++        if (isCircle > 0.5) {
++            // The avatar: the arc a drop takes up of its sky, seen from the avatar's middle (`avatarRim`).
++            float2 to = float2(drops[i], drops[i + 1]) - center;
++            float far = max(length(to), 1.0);
++            float gap = max(far - halfSize.x - r, 0.0);
++            float near = exp(-gap / 24.0) * drops[i + 6];
++            float halfAngle = asin(saturate(r / far)) + 0.5;
++            float facing = dot(n, to / far);
++            light += tint * smoothstep(cos(halfAngle), 1.0, facing) * near;
++            wash += tint * smoothstep(cos(halfAngle + 0.4), 1.0, facing) * near;
++        } else {
++            // A button: seen from the point of the edge (`glassGlint`).
++            float2 to = float2(drops[i], drops[i + 1]) - position;
++            float far = max(length(to), 1.0);
++            float gap = max(far - r, 0.0);
++            float near = exp(-gap / 26.0) * drops[i + 6];
++            float halfAngle = asin(saturate(r / far)) + 0.5;
++            float facing = dot(n, to / far);
++            light += tint * smoothstep(cos(halfAngle), 1.0, facing) * near;
++            wash += tint * smoothstep(cos(halfAngle + 0.5), 1.0, facing) * near;
++        }
++    }
++    float3 c = saturate(light) * band * 1.8 + saturate(wash) * inner * 0.4;
++#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
++    return half4(half3(c), half(saturate(max(c.r, max(c.g, c.b)))));
++#else
++    // Pure light, alpha 0: plus-lighter adds the colour alike at rest, and inside the orbit container's group (its fade in
++    // the chat's expansion) it still adds instead of covering what is under it by its alpha (the containers' review, I1).
++    return half4(half3(c), 0.0h);
++#endif
++}
++
++/// The drop's lens (slice 8d, the demo's `glassBack`, `Blob.metal:330-338`): the shift of each point's sample of the
++/// backdrop, for the `displacementMap` filter, encoded as the voice-recording blob's (`LiquidGlassShapes.metal`): red and
++/// green `0.5 − 0.5·shift/amount`, 0.5 meaning none. The middle magnifies, towards the rim the backdrop is pulled in from
++/// further out and squeezed into a ring, and the liquid sways it a little. `extra.z`: the filter's amount (points);
++/// `tint.w`: the middle's magnification, `extra.w`: the rim's pull (`profileGiftLensProfile`).
++fragment half4 profileGiftLensMapFragment(
++    ProfileGiftDropRasterizerData in [[stage_in]],
++    constant ProfileGiftDropParams &params [[buffer(0)]]
++) {
++    float scale = params.geometry.w;
++    float2 q = in.localPosition / scale - params.geometry.xy;
++    float radius = params.geometry.z;
++    float time = params.motion.x;
++    profileGift::Drop s = profileGift::drop(q, radius, params.motion.y, params.motion.z, params.pullSquash.xy, params.pullSquash.zw);
++    // Past the rim nothing moves (the mask ends there).
++    if (s.d > max(1.0, fwidth(s.d))) {
++        return half4(0.5, 0.5, 1.0, 1.0);
++    }
++    float rho = min(s.rho, 1.0);
++    float lens = 1.0 - params.tint.w * (1.0 - rho * rho) + params.extra.w * pow(rho, 4.0);
++    float2 uv = s.p / radius;
++    float2 sway = float2(sin(uv.y * 2.6 + time * 0.9), cos(uv.x * 2.3 - time * 0.8)) * radius * 0.02 * (0.3 + 0.7 * rho);
++    float2 shift = s.p * (lens - 1.0) + sway;
++    float2 encoded = saturate(0.5 - 0.5 * shift / max(params.extra.z, 1.0));
++    return half4(half(encoded.x), half(encoded.y), 1.0, 1.0);
++}
++
++/// The lens's mask: the drop's shape (the body's rim, the same function). Fades reach the lens through group opacity
++/// (the drop view's, the orbit containers').
++fragment half4 profileGiftLensMaskFragment(
++    ProfileGiftDropRasterizerData in [[stage_in]],
++    constant ProfileGiftDropParams &params [[buffer(0)]]
++) {
++    float scale = params.geometry.w;
++    float2 q = in.localPosition / scale - params.geometry.xy;
++    profileGift::Drop s = profileGift::drop(q, params.geometry.z, params.motion.y, params.motion.z, params.pullSquash.xy, params.pullSquash.zw);
++    float inside = profileGift::edgeCoverage(s.d);
++    return half4(half(inside));
++}

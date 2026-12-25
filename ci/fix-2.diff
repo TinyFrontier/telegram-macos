@@ -1,0 +1,35 @@
+diff --git a/packages/TelegramHost/build.py b/packages/TelegramHost/build.py
+index 53dd3a7..119a3d0 100644
+--- a/packages/TelegramHost/build.py
++++ b/packages/TelegramHost/build.py
+@@ -41,6 +41,17 @@ def build_helpers(output, jobs):
+             shutil.copy2(folder / ".build/release" / name, output / name)
+ 
+ 
++def short(text):
++    line = next((part for part in text.splitlines() if "swiftc.exe" in part and "-emit-executable" in part and part.endswith("Telegram.exe")), None)
++    if line is None:
++        sys.exit("no link command")
++    words = line.split()
++    folder = words[-1].rpartition("\\")[0]
++    words = [word.replace("@" + folder + "\\", "@") for word in words]
++    print("FACT link", len(line), "->", len(" ".join(words)), flush=True)
++    subprocess.run(words, cwd=folder, check=True)
++
++
+ def main():
+     parser = argparse.ArgumentParser(description="Builds Telegram for Linux or Windows from packages/ and prints where it is.")
+     parser.add_argument("--engine", type=Path, default=os.environ.get("TELEGRAM_ENGINE"), help="the folder of tools/engine/stage.py (default: TELEGRAM_ENGINE)")
+@@ -65,7 +76,11 @@ def main():
+         flags += ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"]
+     else:
+         flags += ["-Xswiftc", "-use-ld=lld", "-Xlinker", "-lfreetype", "-Xlinker", "-lfontconfig"]
+-    run("swift", "build", *(["--build-tests"] if options.test else []), *flags, **folders)
++    done = subprocess.run(["swift", "build", *map(str, flags)], cwd=PACKAGE, env=os.environ | folders, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
++    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
++    print(done.stdout, flush=True)
++    if done.returncode:
++        short(done.stdout)
+     output = Path(run("swift", "build", *flags, "--show-bin-path", output=subprocess.PIPE, **folders).strip())
+     files = [ROOT / "Telegram-Mac/en.lproj", *(ROOT / "Resources/tgs").glob("*.tgs"), *(ROOT / "Resources/data" / name for name in ("PhoneCountries.txt", "builtin-wallpaper-svg", "mime-types.txt")), ROOT / "Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_64.png"]
+     if system == "Windows":
