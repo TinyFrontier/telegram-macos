@@ -42,8 +42,18 @@ def run(name, chat, steps, theme="--day", size=None, env=None, late="2"):
         if code != 0: print("FACT", code, name, steps, next((l for l in log.splitlines() if re.search("atal|rash|recondition|rror", l)), log[-200:])[:300], flush=True)
         (out / f"results-{shard}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
         if elements: (out / "trees" / (name + ".json")).write_text(json.dumps(elements, ensure_ascii=False))
-    return result | {"elements": elements}
-def middle(e): x, y, w, h = e["frame"]; return x + w // 2, y + h // 2
+    return result | {"elements": place(elements)}
+def place(elements):
+    W, H = max((e["frame"][2:] for e in elements if e["depth"] == 0), default=(0, 0))
+    shift, chat = None, False
+    for i, e in enumerate(elements):
+        if e["depth"] == 0:
+            w, h = e["frame"][2:]
+            shift = None if (h != H) else 0 if w in (W, 300) else W - w
+            chat = h == H and w not in (W, 300)
+        e["shift"], e["inchat"], e["window"] = shift, chat, (W, H)
+    return elements
+def middle(e): x, y, w, h = e["frame"]; return x + (e.get("shift") or 0) + w // 2, y + h // 2
 def find(r, test): return next((e for e in r["elements"] if test(e)), None)
 def canary():
     make_sample()
@@ -54,16 +64,20 @@ def canary():
         missing = [t for t in SEEDED[c] if not any(t in x for x in r["texts"])]
         print("CANARY", c, r["code"], r["seconds"], "s", r["count"], "missing", missing, "kinds", sorted({e["kind"] for e in r["elements"]}), "tappable", sum(bool(e.get("tappable")) for e in r["elements"]), flush=True)
         bad += bool(missing) or r["code"] != 0
-    jobs = []
-    text = find(base["alice"], lambda e: "That's all" in e.get("text", ""))
+    jobs = [("deleteonce~alice", "alice", ["--type", "Hello lab", "--key", "delete"]), ("deletepaused~alice", "alice", ["--type", "Hello lab", "--wait", "1", "--key", "delete", "--wait", "1", "--key", "delete"]), ("backspace~alice", "alice", ["--type", "Hello lab", "--wait", "1", "--key", "backspace"]), ("left~alice", "alice", ["--type", "Hello lab", "--wait", "1", "--key", "left", "--type", "X"])]
+    text = find(base["alice"], lambda e: "That's all" in e.get("text", "") and e["inchat"])
     if text:
         x, y = middle(text)
-        jobs += [("menu~alice", "alice", ["--menu", f"{x},{y}"]), ("select~alice", "alice", ["--select", f"{x-20},{y},{x+20},{y},2"]), ("scroll~alice", "alice", ["--scroll", f"{x},{y-150},0,600"]), ("scrollback~alice", "alice", ["--scroll", f"{x},{y-150},0,-600"])]
+        jobs += [("menu~alice", "alice", ["--menu", f"{x},{y}"]), ("select~alice", "alice", ["--select", f"{x-20},{y},{x+20},{y},1"]), ("double~alice", "alice", ["--select", f"{x},{y},{x},{y},2"]), ("scroll~alice", "alice", ["--scroll", f"{x-200},{y-150},0,900"])]
     row = find(base["list"], lambda e: "Lab Group" in e.get("text", ""))
-    if row: x, y = middle(row); jobs += [("row~group", "list", ["--click", f"{x},{y}"]), ("rowmenu~group", "list", ["--menu", f"{x},{y}"])]
-    jobs += [("type~alice", "alice", ["--type", "Hello lab"]), ("typedelete~alice", "alice", ["--type", "Hello lab", "--key", "delete", "--key", "delete"]), ("send~alice", "alice", ["--type", "Hello lab", "--key", "return"]), ("find~alice", "alice", ["--key", "ctrl-f", "--type", "report"])]
+    x, y = middle(row)
+    jobs += [("row~group", "list", ["--click", f"{x},{y}", "--wait", "5"]), ("rowdown~group", "list", ["--mouse-down", f"{x},{y}", "--wait", "0.2", "--mouse-up", f"{x},{y}", "--wait", "5"]), ("rowmenu~group", "list", ["--menu", f"{x},{y}"]), ("rowfromchat~group", "alice", ["--click", f"{x},{y}", "--wait", "5"])]
+    cell = next((e["id"] for e in base["list"]["elements"] if e.get("id", "").startswith("cp") and e.get("tappable")), None)
+    jobs += [("rowtap", "list", ["--tap", cell, "--wait", "5"])]
+    jobs += [("tab~" + n, "list", ["--click", f"{x},600", "--wait", "3"]) for n, x in (("contacts", 55), ("calls", 118), ("settings", 245))]
+    jobs += [("searchclick", "list", ["--click", "150,65", "--type", "lab"]), ("find~alice", "alice", ["--key", "ctrl-f", "--type", "report"]), ("more~alice", "alice", ["--tap", "cluster|menu"]), ("emoji~alice", "alice", ["--tap", "k3.tap.entertainments"])]
     for r in pool.map(lambda j: run(*j), jobs):
-        print("CANARY", r["name"], r["code"], r["seconds"], "s", r["count"], "new", [t for t in r["texts"] if t not in base[r["chat"]]["texts"]][:25], flush=True)
+        print("CANARY", r["name"], r["code"], r["seconds"], "s", r["count"], "new", [t for t in r["texts"] if t not in base[r["chat"]]["texts"] and not re.fullmatch(r"[0-9]+:[0-9]+.*", t)][:25], "gone", [t for t in base[r["chat"]]["texts"] if t not in r["texts"] and not re.fullmatch(r"[0-9]+:[0-9]+.*", t)][:12], flush=True)
     return bad
 if mode == "canary": sys.exit(canary() > 0)
 PLANS = [("--day", None, None)] * 8 + [("--night", None, None), ("--day", "640x600", None), ("--day", "1700x1100", None), ("--day", None, {"TG_OFFLINE_SEED_STORIES": "1", "TG_OFFLINE_SEED_TABS": "1", "TG_OFFLINE_SEED_UNREAD": "3"})]
@@ -72,13 +86,16 @@ twins = [i for i, p in enumerate(PLANS) if p == PLANS[shard]]
 turn, turns = twins.index(shard), len(twins)
 def key(e): return (e["kind"], e.get("id", ""), e.get("text", ""), tuple(e["frame"]))
 def mark(r): return hash(tuple(sorted(key(e)[:3] for e in r["elements"])))
+TABS = [("tab-contacts", 55), ("tab-calls", 118), ("tab-chats", 181), ("tab-settings", 245)]
 def targets(r, old=()):
-    known, out, places = {key(e) for e in old}, [], set()
-    w, h = max((e["frame"][2:] for e in r["elements"]), default=(0, 0))
+    known, out, places, ids = {key(e) for e in old}, [], set(), [e.get("id") for e in r["elements"] if e.get("tappable")]
     for e in r["elements"]:
+        if key(e) in known or min(e["frame"][2:]) <= 3 or not (e.get("tappable") or (e.get("inchat") and e.get("text"))): continue
+        i, (W, H) = e.get("id"), e["window"]
         x, y = middle(e)
-        if e.get("tappable") and key(e) not in known and 0 < x < w and 0 < y < h and min(e["frame"][2:]) > 3 and (x, y) not in places:
-            places.add((x, y)); out.append((x, y, e.get("id") or e.get("text") or e["kind"]))
+        if e["shift"] is not None and 0 < x < W and 0 < y < H and not e.get("offscreen"):
+            if (x, y) not in places: places.add((x, y)); out.append((["--click", f"{x},{y}"], f"{x},{y}", i or e.get("text") or e["kind"]))
+        elif i and ids.count(i) == 1 and e.get("tappable") and i not in places: places.add(i); out.append((["--tap", i], None, i))
     return out
 EDITS = [["--type", "Hello lab"], ["--type", "Hello lab", "--key", "return"], ["--type", "один\nдва 👩‍👩‍👧 end", "--key", "delete", "--key", "delete", "--key", "delete", "--key", "delete", "--key", "delete"], ["--type", "Hello lab", "--key", "ctrl-a", "--key", "delete"],
          ["--type", "Hello lab", "--key", "ctrl-a", "--key", "ctrl-b", "--key", "return"], ["--type", "Hello lab", "--key", "ctrl-z", "--key", "ctrl-shift-z"], ["--type", "**bold** __it__ `code` ||hid||", "--key", "return"], ["--type", "@"], ["--type", "/"], ["--type", ":smi"], ["--type", "x" * 3000], ["--type", "x" * 3000, "--key", "return"],
@@ -92,7 +109,8 @@ def full():
     for c, r in bases.items():
         w, h = max((e["frame"][2:] for e in r["elements"]), default=(1000, 700))
         first += [(c, ["--scroll", f"{w*2//3},{h//2},0,{d}"], "scroll", 1) for d in (300, 5000, -5000)] + [(c, ["--scroll", f"{w//6},{h//2},0,{d}"], "listscroll", 1) for d in (300, -300)] + [(c, s, "edit", 1) for s in EDITS]
-        for x, y, n in targets(r): first += [(c, ["--click", f"{x},{y}"], n, 1), (c, ["--menu", f"{x},{y}"], "menu~" + n, 1), (c, ["--hover", f"{x},{y}"], "hover~" + n, 3), (c, ["--select", f"{x-15},{y},{x+15},{y},2"], "select~" + n, 3)]
+        first += [(c, ["--click", f"{x},{h-40}"], n, 1) for n, x in TABS]
+        for act, at, n in targets(r): first += [(c, act, n, 1)] + ([(c, ["--menu", at], "menu~" + n, 1), (c, ["--hover", at], "hover~" + n, 3), (c, ["--select", f"{at},{at},2"], "double~" + n, 3)] if at else [])
     print("FACT first", len(first), "bases", {c: r["count"] for c, r in bases.items()}, flush=True)
     queue.extend(first[turn::turns])
     number = [0]
@@ -104,8 +122,8 @@ def full():
             state = mark(r); fresh = state not in seen; seen.add(state)
         if r["code"] != 0 or not fresh or depth >= 3: return []
         after = targets(r, bases[c]["elements"])[:30]
-        kids = [(c, [*steps, "--wait", "1.5", "--click", f"{x},{y}"], n[:24] + "~" + m, depth + 1) for x, y, m in after]
-        return kids + [(c, [*steps, "--wait", "1.5", "--menu", f"{x},{y}"], n[:24] + "~menu~" + m, 3) for x, y, m in after[:8]] + [(c, [*steps, "--wait", "1.5", "--key", "escape"], n[:24] + "~escape", 3)]
+        kids = [(c, [*steps, "--wait", "1.5", *act], n[:24] + "~" + m, depth + 1) for act, at, m in after]
+        return kids + [(c, [*steps, "--wait", "1.5", "--menu", at], n[:24] + "~menu~" + m, 3) for act, at, m in after[:8] if at] + [(c, [*steps, "--wait", "1.5", "--key", "escape"], n[:24] + "~escape", 3)]
     active = set()
     while (queue or active) and time.time() - began < budget:
         while queue and len(active) < 4: active.add(pool.submit(step, queue.popleft()))
