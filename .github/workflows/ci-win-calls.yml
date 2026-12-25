@@ -1,0 +1,75 @@
+name: Windows calls
+on:
+  push:
+    branches: [ci-win-calls]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-calls
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  calls:
+    name: calls ${{ matrix.image }}
+    runs-on: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix: { image: [windows-2022, windows-2025] }
+    timeout-minutes: 150
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: core-xprojects/calls/build
+          key: calls-x64-6.4.4-${{ matrix.image }}-${{ hashFiles('core-xprojects/calls/**', '.gitmodules') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build the call library
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          choco install -y --no-progress nasm make | Select-Object -Last 3
+          pip install -q meson
+          $S = Split-Path (Get-Command swift).Source
+          $env:SWIFTBIN = $S
+          $env:PATH = "$S;C:\Program Files\NASM;$env:PATH"
+          Get-Command ccache -All -ErrorAction SilentlyContinue | ForEach-Object { "FACT removed $($_.Source)"; Remove-Item -Force $_.Source }
+          git submodule update --init --depth 1 -- submodules/tg_owt submodules/tgcalls
+          if (Test-Path submodules/telegram-ios) { Remove-Item -Recurse -Force submodules/telegram-ios }
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/td/td
+          foreach ($t in 'clang','clang-cl','cmake','git','lld-link','llvm-ar','llvm-lib','llvm-readobj','make','meson','nasm','ninja') { "FACT $t " + (Get-Command $t -ErrorAction SilentlyContinue).Source }
+          Set-Content first.py "import sys; sys.path.insert(0, 'core-xprojects/calls'); import calls_windows as c; r = c.RECIPES; c.RECIPES = {k: r[k] for k in ('openssl', 'tde2e', *[k for k in r if k not in ('openssl', 'tde2e')])}; v = c.visual_studio; c.visual_studio = lambda *a, **k: (lambda e: e | {'PATH': c.os.environ['SWIFTBIN'] + ';' + e['PATH']})(v(*a, **k)); c.main()"
+          python -B -u first.py C:\calls --jobs 4 *> calls.log
+          $r = $LASTEXITCODE
+          Get-Content calls.log -Tail 60
+          "FACT calls exit $r"
+          if ($r) {
+            $l = Get-ChildItem C:\calls\x64\build\*.log | Sort-Object LastWriteTime | Select-Object -Last 1
+            "FACT log $l"
+            Select-String -Path $l -CaseSensitive -Pattern 'error:|error C|FAILED:|CMake Error' | Select-Object -First 40 | ForEach-Object { 'FACT ' + $_.Line }
+            Get-Content $l -Tail 60
+          }
+          New-Item -ItemType Directory -Force core-xprojects/calls/build/x64 | Out-Null
+          Copy-Item -Recurse -Force C:\calls\x64\lib core-xprojects/calls/build/x64/lib
+          if (-not (Test-Path core-xprojects/calls/build/x64/lib/call_engine.dll)) { exit 1 }
+          exit 0
+      - run: Get-ChildItem -Recurse core-xprojects/calls/build | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with: { name: "calls-${{ matrix.image }}", path: core-xprojects/calls/build/x64/lib/call_*, retention-days: 7 }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "calls-log-${{ matrix.image }}", path: "calls.log\nC:\\calls\\x64\\build\\*.log", if-no-files-found: ignore }
