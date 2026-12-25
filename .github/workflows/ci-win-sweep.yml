@@ -1,0 +1,50 @@
+name: Windows sweep
+on:
+  push:
+    branches: [ci-win-sweep]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-sweep
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  sweep:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: { shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: host-debug, run-id: 51784107882, github-token: "${{ github.token }}" }
+      - run: |
+          New-Item -ItemType Directory pack | Out-Null
+          tar --zstd -xf host.tar.zst -C pack
+          python -B ci/sweep.py pack/Telegram.exe out tap ${{ matrix.shard }} 10
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "sweep-${{ matrix.shard }}", path: out, retention-days: 7 }
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends zstd libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers xvfb fonts-dejavu-core > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: host, run-id: 51756030064, github-token: "${{ github.token }}" }
+      - run: |
+          D=packages/TelegramHost/.build/x86_64-unknown-linux-gnu/debug
+          mkdir -p $D out h && tar --zstd -xf host.tar.zst -C $D
+          for w in 2 8 20; do timeout 120 xvfb-run -a -s '-screen 0 1920x1440x24' $D/Telegram --root h/$w --day --sample h --wait $w --shot out/main-$w.png --tree out/main-$w.json || echo exit $?; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: linux-main, path: out }
