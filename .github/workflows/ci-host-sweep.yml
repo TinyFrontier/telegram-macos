@@ -1,15 +1,15 @@
 name: Host sweep
 on:
   push:
-    branches: [ci-host-sweep]
+    branches: [ci-host-scene]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: host-sweep
+  group: host-scene
   cancel-in-progress: true
 env:
-  PACKAGES: build-essential python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb fonts-dejavu-core cmake
+  PACKAGES: build-essential python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb fonts-dejavu-core cmake bc procps
 jobs:
   sweep:
     runs-on: ubuntu-latest
@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: { shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+      matrix: { shard: [0] }
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -27,7 +27,7 @@ jobs:
       - run: |
           D=packages/TelegramHost/.build/x86_64-unknown-linux-gnu/debug
           mkdir -p $D && tar --zstd -xf host.tar.zst -C $D && rm host.tar.zst
-          xvfb-run -a -s '-screen 0 1920x1440x24' python3 -B ci/sweep.py $D/Telegram out tap ${{ matrix.shard }} 12
+          xvfb-run -a -s '-screen 0 1920x1440x24' bash ci/scene.sh
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "sweep-${{ matrix.shard }}", path: out, retention-days: 5 }
+        with: { name: "scene", path: out, retention-days: 5 }
