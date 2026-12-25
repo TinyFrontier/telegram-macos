@@ -127,4 +127,36 @@ final class PeerCallFrameTests: PeerCallTestCase {
         XCTAssertNil(released)
         XCTAssertEqual(releases, 3)
     }
+
+    func testAOnePointDragMovesThePreview() throws {
+        let camera = CallVideoPictures(frames: .never())
+        camera.videoMetrics = .init(resolution: CGSize(width: 1280, height: 720), rotationAngle: 0, followsDeviceOrientation: false, sourceId: 0)
+        let (surface, view) = try surface(CGSize(width: 380, height: 600))
+        let call = makeExternal(.active(startTime: startedSecondsAgo(10), reception: 4, emoji: ""), videoState: .active(true))
+        surface.update(peerCallState(PeerCallState(), applying: call), arguments: arguments, videos: [.init(view: camera, isIncoming: false)])
+        view.updateNow()
+        let handle = view.rect(of: try XCTUnwrap(view.element(withId: "videoHandle")))
+        let point = CGPoint(x: handle.midX, y: handle.midY), moved = CGPoint(x: handle.midX + 1, y: handle.midY)
+        try sendCall(.down, at: point, to: view)
+        try sendCall(.dragged, at: moved, to: view)
+        guard case let .record(drag)? = view.runtime.value(of: "drag") else { return XCTFail("a 1 pt drag did not start") }
+        XCTAssertEqual(drag["dx"]?.asDouble, 1)
+        try sendCall(.up, at: moved, to: view)
+        XCTAssertEqual(view.runtime.value(of: "drag"), .null)
+        XCTAssertEqual(view.runtime.value(of: "videosSwapped"), .bool(false))
+    }
+
+    func testAStateUpdateLeavesTheHostedCallWhereTheTransitionPutIt() throws {
+        let size = CGSize(width: 720, height: 560)
+        let (surface, view) = try surface(size)
+        surface.update(peerCallState(PeerCallState(), applying: makeExternal(.active(startTime: startedSecondsAgo(5), reception: 4, emoji: ""))), arguments: arguments)
+        view.updateNow()
+        let overlay = CallTestView(frame: CGRect(x: 0, y: 0, width: 1200, height: 1200))
+        overlay.addSubview(surface.view)
+        surface.view.setFrameOrigin(CGPoint(x: 100, y: 366))
+        surface.resize(to: size)
+        XCTAssertEqual(surface.view.frame, CGRect(origin: CGPoint(x: 100, y: 366), size: size))
+        surface.resize(to: CGSize(width: 800, height: 600))
+        XCTAssertEqual(surface.view.frame, CGRect(x: 100, y: 366, width: 800, height: 600))
+    }
 }

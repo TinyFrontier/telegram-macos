@@ -321,4 +321,70 @@ final class PeerCallChromeLazyTests: PeerCallTestCase {
             }
         }
     }
+
+    func testPointerRoutingForInactiveLoadingAndFadedControls() throws {
+        let frame = NSRect(x: 0, y: 0, width: 720, height: 560)
+        let container = PeerCallPresenter(frame: frame)
+        let host = try XCTUnwrap(PeerCallSurface(environment: environment))
+        container.mountSurface(host)
+        windows.append(hostCall(host.view, size: frame.size))
+        host.frame = frame
+        let loomView = try XCTUnwrap(host.loomView)
+        let calls = Calls()
+        let arguments = makeArguments(calls: calls)
+        let active = makeExternal(.active(startTime: startedSecondsAgo(5), reception: 4, emoji: "😀🐶🚗🍎"), videoState: .inactive(true))
+
+        func update(_ external: ExternalPeerCallState, faded: Bool = false, render: Bool = true) {
+            let state = peerCallState(makeState(external), applying: external)
+            host.update(state, arguments: arguments, faded: faded)
+            if render { loomView.updateNow() }
+        }
+
+        func center(_ id: String) throws -> CGPoint {
+            let bounds = loomView.rect(of: try XCTUnwrap(loomView.element(withId: id), id))
+            return CGPoint(x: bounds.midX, y: bounds.midY)
+        }
+
+        func receiver(_ id: String) throws -> AnyObject? {
+            container.callTarget(at: host.view.convert(try center(id), from: loomView))
+        }
+
+        update(makeExternal(.ringing, videoState: .inactive(true)))
+        for id in ["settings", "invite"] {
+            let element = try XCTUnwrap(loomView.element(withId: id), id)
+            XCTAssertEqual(element.style.opacity, 1, id)
+            XCTAssertTrue(try receiver(id) === container, id)
+        }
+
+        update(makeExternal(.connecting, videoState: .inactive(true)))
+        XCTAssertEqual(loomView.element(withId: "action_video")?.style.opacity, 1)
+        XCTAssertTrue(try receiver("action_video") === container)
+
+        update(active)
+        for id in ["action_video", "settings", "invite", "secretKey"] {
+            let point = try center(id)
+            XCTAssertTrue(try receiver(id) === loomView, id)
+            try sendCall(.down, at: point, to: loomView)
+            try sendCall(.up, at: point, to: loomView)
+        }
+        XCTAssertEqual(calls.camera, [true])
+        XCTAssertEqual(calls.settings, 1)
+        XCTAssertEqual(calls.invite, 1)
+        XCTAssertTrue(host.keyShown)
+
+        loomView.handleTaking("windowKey", [.string("escape")])
+        for id in ["action_video", "settings", "invite", "secretKey"] {
+            update(active)
+            let point = try center(id)
+            try sendCall(.down, at: point, to: loomView)
+            update(active, faded: true, render: false)
+            try sendCall(.up, at: point, to: loomView)
+            loomView.updateNow()
+            XCTAssertTrue(try receiver(id) === container, id)
+        }
+        XCTAssertEqual(calls.camera, [true])
+        XCTAssertEqual(calls.settings, 1)
+        XCTAssertEqual(calls.invite, 1)
+        XCTAssertFalse(host.keyShown)
+    }
 }

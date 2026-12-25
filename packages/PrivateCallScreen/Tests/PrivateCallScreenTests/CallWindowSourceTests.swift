@@ -56,18 +56,6 @@ final class CallWindowSourceTests: XCTestCase {
         XCTAssertNil(source.snapshot(maximumPointSize: 72))
     }
 
-    func testAStateUpdateLeavesTheHostedCallWhereTheTransitionPutIt() throws {
-        _ = try stage()
-        let surface = try XCTUnwrap(surface)
-        let overlay = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 1200))
-        overlay.addSubview(surface.view)
-        surface.view.setFrameOrigin(NSPoint(x: 100, y: 366))
-        surface.resize(to: size)
-        XCTAssertEqual(surface.view.frame, NSRect(origin: NSPoint(x: 100, y: 366), size: size))
-        surface.resize(to: NSSize(width: 800, height: 600))
-        XCTAssertEqual(surface.view.frame, NSRect(x: 100, y: 366, width: 800, height: 600))
-    }
-
     func testTheCallWindowKeepsItsShapeAndReportsResizes() throws {
         let call = peerCallWindow(size), window = try XCTUnwrap(call as? Window)
         self.window = window

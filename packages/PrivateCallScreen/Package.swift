@@ -79,7 +79,7 @@ let package = Package(
             ] + macModules,
             path: "Tests/PrivateCallScreenTests",
             exclude: portableOnly ? macTests : [],
-            linkerSettings: portableOnly ? [] : [
+            linkerSettings: portableOnly ? [.unsafeFlags(["-Xlinker", "/STACK:8388608"], .when(platforms: [.windows]))] : [
                 .unsafeFlags(coreLinkerFlags),
                 .linkedFramework("VideoToolbox"),
                 .linkedFramework("CoreMedia"),

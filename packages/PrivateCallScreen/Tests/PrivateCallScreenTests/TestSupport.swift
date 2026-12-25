@@ -33,6 +33,26 @@ func hostCall(_ view: CallTestView?, size: CGSize) -> CallTestWindow {
     return window
 }
 
+enum CallTestPress { case down, dragged, up }
+
+func sendCall(_ press: CallTestPress, at point: CGPoint, to view: LoomView) throws {
+    let window = try XCTUnwrap(view.window), location = view.convert(point, to: nil)
+    #if canImport(AppKit)
+    let types: [CallTestPress: NSEvent.EventType] = [.down: .leftMouseDown, .dragged: .leftMouseDragged, .up: .leftMouseUp]
+    let event = try XCTUnwrap(NSEvent.mouseEvent(with: try XCTUnwrap(types[press]), location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    switch press {
+    case .down: view.mouseDown(with: event)
+    case .dragged: view.mouseDragged(with: event)
+    case .up: view.mouseUp(with: event)
+    }
+    #else
+    let kinds: [CallTestPress: PlatformEventKind] = [.down: .mouseDown, .dragged: .mouseDragged, .up: .mouseUp]
+    let host = try XCTUnwrap(window as? CallTestWindow)
+    host.sendEvent(DesktopInputEvent(typeMask: 0, kind: try XCTUnwrap(kinds[press]), hostWindow: host, clickCount: 1, location: location))
+    #endif
+}
+
 func callTextSize(_ text: String) -> CGSize {
     #if canImport(AppKit)
     return LoomTextMetrics.hostSize(text, font: .init(size: 13, weight: "medium"))
