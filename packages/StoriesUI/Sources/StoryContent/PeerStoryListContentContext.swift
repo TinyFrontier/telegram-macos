@@ -132,7 +132,7 @@ public final class PeerStoryListContentContextImpl: StoryContentContext {
                 init(timestamp: Int32) {
                     var time: time_t = time_t(timestamp)
                     var timeinfo: tm = tm()
-                    localtime_r(&time, &timeinfo)
+                    localtime_s(&timeinfo, &time)
 
                     self.year = timeinfo.tm_year
                     self.day = timeinfo.tm_yday

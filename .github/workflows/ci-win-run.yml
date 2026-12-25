@@ -1,0 +1,221 @@
+name: Windows run
+on:
+  push:
+    branches: [ci-win-run]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-run
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  app:
+    name: app ${{ matrix.configuration }}
+    runs-on: windows-2025
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix: { configuration: [debug] }
+    env:
+      E: ${{ github.workspace }}\e
+      C: ${{ matrix.configuration }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            e
+            packages/Loom/Devkit/gpui/target
+          key: win-engine-1
+      - name: Sources
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          $T = 'packages/Loom/Devkit/gpui/target'
+          if (Test-Path $T) { Move-Item $T kept; Remove-Item -Recurse -Force packages/Loom; New-Item -ItemType Directory packages/Loom | Out-Null }
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie third-party/widget-sandbox third-party/twidget
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path kept) { Move-Item kept $T }
+          python -B ci/plan.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          swift --version
+          if ('${{ steps.engine.outputs.cache-hit }}' -eq 'true') { exit 0 }
+          if (Test-Path submodules/telegram-ios) { Remove-Item -Recurse -Force submodules/telegram-ios }
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
+          python -B tools/engine/stage.py $env:E.Replace('\', '/')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Rust
+        run: |
+          cargo build -q --release --manifest-path e/native/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cd packages/Loom/Devkit/gpui
+          cargo rustc -q --locked --release --lib --crate-type cdylib --features capture
+          exit $LASTEXITCODE
+      - if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            e
+            packages/Loom/Devkit/gpui/target
+          key: win-engine-1
+      - name: Stand-in for the calls
+        run: |
+          $L = 'core-xprojects/calls/build/x64/lib'
+          New-Item -ItemType Directory -Force $L | Out-Null
+          gh run download 51779521766 -R $env:GITHUB_REPOSITORY -n calls-windows-2022 -D $L
+          Get-ChildItem $L | Select-Object Name, Length
+          if ((Test-Path "$L/call_engine.dll") -and (Test-Path "$L/call_engine.lib")) { 'FACT the real call library'; exit 0 }
+          python -B ci/stub.py stub.c
+          clang -shared stub.c -o "$L/call_engine.dll" "-Wl,/implib:$L/call_engine.lib"
+          exit $LASTEXITCODE
+      - name: Build 1
+        id: build1
+        run: |
+          python -B packages/TelegramHost/build.py --engine $env:E --configuration $env:C *> build.log
+          $r = $LASTEXITCODE
+          Copy-Item build.log build-1.log
+          "ok=$([int]($r -eq 0))" >> $env:GITHUB_OUTPUT
+          "FACT build 1 exit $r"
+          Select-String -Path build.log -CaseSensitive -Pattern 'error:|Assertion|Stack dump|undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
+          Get-Content build.log -Tail 25
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: steps.build1.outputs.ok == '0'
+        with: { name: build-1, path: build-1.log }
+      - name: Build 2
+        id: build2
+        if: steps.build1.outputs.ok == '0'
+        run: |
+          $f = "ci/fix-1.diff"
+          foreach ($i in 1..120) {
+            git fetch -q --depth 1 "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" ci-win-patch 2>$null
+            if ($LASTEXITCODE -eq 0) { cmd /c "git show FETCH_HEAD:$f > fix.diff 2>nul"; if ($LASTEXITCODE -eq 0) { break } }
+            Start-Sleep 15
+          }
+          git apply --ignore-whitespace fix.diff
+          if ($LASTEXITCODE) { exit 1 }
+          python -B packages/TelegramHost/build.py --engine $env:E --configuration $env:C *> build.log
+          $r = $LASTEXITCODE
+          Copy-Item build.log build-2.log
+          "ok=$([int]($r -eq 0))" >> $env:GITHUB_OUTPUT
+          "FACT build 2 exit $r"
+          Select-String -Path build.log -CaseSensitive -Pattern 'error:|Assertion|Stack dump|undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
+          Get-Content build.log -Tail 25
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: steps.build2.outputs.ok == '0'
+        with: { name: build-2, path: build-2.log }
+      - name: Build 3
+        id: build3
+        if: steps.build2.outputs.ok == '0'
+        run: |
+          $f = "ci/fix-2.diff"
+          foreach ($i in 1..120) {
+            git fetch -q --depth 1 "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" ci-win-patch 2>$null
+            if ($LASTEXITCODE -eq 0) { cmd /c "git show FETCH_HEAD:$f > fix.diff 2>nul"; if ($LASTEXITCODE -eq 0) { break } }
+            Start-Sleep 15
+          }
+          git apply --ignore-whitespace fix.diff
+          if ($LASTEXITCODE) { exit 1 }
+          python -B packages/TelegramHost/build.py --engine $env:E --configuration $env:C *> build.log
+          $r = $LASTEXITCODE
+          Copy-Item build.log build-3.log
+          "ok=$([int]($r -eq 0))" >> $env:GITHUB_OUTPUT
+          "FACT build 3 exit $r"
+          Select-String -Path build.log -CaseSensitive -Pattern 'error:|Assertion|Stack dump|undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
+          Get-Content build.log -Tail 25
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: steps.build3.outputs.ok == '0'
+        with: { name: build-3, path: build-3.log }
+      - name: Build 4
+        id: build4
+        if: steps.build3.outputs.ok == '0'
+        run: |
+          $f = "ci/fix-3.diff"
+          foreach ($i in 1..120) {
+            git fetch -q --depth 1 "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" ci-win-patch 2>$null
+            if ($LASTEXITCODE -eq 0) { cmd /c "git show FETCH_HEAD:$f > fix.diff 2>nul"; if ($LASTEXITCODE -eq 0) { break } }
+            Start-Sleep 15
+          }
+          git apply --ignore-whitespace fix.diff
+          if ($LASTEXITCODE) { exit 1 }
+          python -B packages/TelegramHost/build.py --engine $env:E --configuration $env:C *> build.log
+          $r = $LASTEXITCODE
+          Copy-Item build.log build-4.log
+          "ok=$([int]($r -eq 0))" >> $env:GITHUB_OUTPUT
+          "FACT build 4 exit $r"
+          Select-String -Path build.log -CaseSensitive -Pattern 'error:|Assertion|Stack dump|undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
+          Get-Content build.log -Tail 25
+          exit $r
+      - uses: actions/upload-artifact@v4
+        if: steps.build4.outputs.ok == '0'
+        with: { name: build-4, path: build-4.log }
+      - name: Pack
+        run: |
+          $exe = Get-Item (Get-Content build.log | Where-Object { $_ -match 'Telegram\.exe$' } | Select-Object -Last 1).Trim()
+          $P = "$env:GITHUB_WORKSPACE\pack"
+          New-Item -ItemType Directory $P | Out-Null
+          Get-ChildItem $exe.Directory | Where-Object { $_.Name -notmatch '\.(build|product|swiftmodule|lib|exp|a|pdb|ilk|xctest)$|^(Modules|ModuleCache|index|include)$' -and $_.Name -notmatch '^description|\.yaml$|\.json$' } | Copy-Item -Recurse -Destination $P
+          $runtime = Split-Path (where.exe swiftCore.dll | Select-Object -First 1)
+          Copy-Item "$runtime\*.dll" $P
+          "{0:N0} MB" -f ((Get-ChildItem -Recurse $P | Measure-Object Length -Sum).Sum / 1MB)
+          Get-ChildItem $P | Select-Object -First 60 Name, Length
+          tar --zstd -cf host.tar.zst -C $P .
+      - uses: actions/upload-artifact@v4
+        with: { name: "host-${{ matrix.configuration }}", path: host.tar.zst, compression-level: 0, retention-days: 7 }
+      - name: First start
+        run: |
+          New-Item -ItemType Directory -Force first, sample | Out-Null
+          foreach ($job in @(@('signin'), @('general', '--sample', "$PWD\sample", '--open', 'settings.general'), @('main', '--sample', "$PWD\sample"))) {
+            $n = $job[0]; $a = @('--root', "$PWD\root-$n", '--day') + $job[1..9] + @('--wait', '8', '--shot', "$PWD\first\$n.png", '--tree', "$PWD\first\$n.json")
+            $p = Start-Process "$PWD\pack\Telegram.exe" -ArgumentList $a -PassThru -RedirectStandardError "first\$n.err" -RedirectStandardOutput "first\$n.out"
+            $null = $p.Handle
+            $p.WaitForExit(180000) | Out-Null
+            "FACT start $n " + $(if ($p.HasExited) { $p.ExitCode } else { $p.Kill(); 'hang' })
+            Get-Content "first\$n.err" -Tail 15
+          }
+          Get-ChildItem first
+          exit 0
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "first-${{ matrix.configuration }}", path: first, if-no-files-found: ignore }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "logs-${{ matrix.configuration }}", path: "*.log" }
+  sweep:
+    needs: app
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: { shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: host-debug }
+      - run: |
+          New-Item -ItemType Directory pack | Out-Null
+          tar --zstd -xf host.tar.zst -C pack
+          python -B ci/sweep.py pack/Telegram.exe out tap ${{ matrix.shard }} 10
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "sweep-${{ matrix.shard }}", path: out, retention-days: 7 }
