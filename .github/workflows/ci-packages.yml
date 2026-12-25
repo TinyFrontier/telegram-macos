@@ -59,6 +59,11 @@ jobs:
           swift-version: swift-6.4.4-release
           swift-build: 6.4.4-RELEASE
       - *sources
+      - if: matrix.package == 'StarsUI'
+        run: |
+          curl.exe -sSL --retry 3 -o "$env:RUNNER_TEMP/stars.diff" https://github.com/TelegramMessenger/telegram-macos/pull/3687.diff
+          git apply --include='packages/StarsUI/*' "$env:RUNNER_TEMP/stars.diff"
+          exit $LASTEXITCODE
       - uses: actions/download-artifact@v4
         with: { name: native, path: e/native/target/release }
       - name: Build
