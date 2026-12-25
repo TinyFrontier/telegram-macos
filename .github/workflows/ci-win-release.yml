@@ -1,0 +1,101 @@
+name: Windows release
+on:
+  push:
+    branches: [ci-win-release]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-release
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  app:
+    name: app ${{ matrix.configuration }}
+    runs-on: windows-2025
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix: { configuration: [release] }
+    env:
+      E: ${{ github.workspace }}\e
+      C: ${{ matrix.configuration }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - name: Sources
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie third-party/widget-sandbox third-party/twidget
+          if (Test-Path submodules/telegram-ios) { Remove-Item -Recurse -Force submodules/telegram-ios }
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
+          python -B tools/engine/stage.py $env:E.Replace('\', '/')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          swift --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            packages/Loom/Devkit/gpui/target
+            e/native/target
+          key: win-cargo-${{ hashFiles('packages/Loom/Devkit/gpui/Cargo.lock', 'e/native/Cargo.lock') }}
+      - name: Build
+        run: |
+          $L = 'core-xprojects/calls/build/x64/lib'
+          New-Item -ItemType Directory -Force $L | Out-Null
+          python -B ci/stub.py stub.c
+          clang -shared stub.c -o "$L/call_engine.dll" "-Wl,/implib:$L/call_engine.lib"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem $L
+          python -B packages/TelegramHost/build.py --engine $env:E --configuration $env:C *> build.log
+          $r = $LASTEXITCODE
+          "FACT build exit $r"
+          Select-String -Path build.log -CaseSensitive -Pattern 'error:|error\[|Assertion|Stack dump|^\d+\.\s|undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
+          Get-Content build.log -Tail 25
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free
+          exit $r
+      - name: Pack
+        run: |
+          $exe = Get-Item (Get-Content build.log | Where-Object { $_ -match 'Telegram\.exe$' } | Select-Object -Last 1).Trim()
+          $P = "$env:GITHUB_WORKSPACE\pack"
+          New-Item -ItemType Directory $P | Out-Null
+          Get-ChildItem $exe.Directory | Where-Object { $_.Name -notmatch '\.(build|product|swiftmodule|lib|exp|a|pdb|ilk|xctest)$|^(Modules|ModuleCache|index|include)$' -and $_.Name -notmatch '^description|\.yaml$|\.json$' } | Copy-Item -Recurse -Destination $P
+          $runtime = Split-Path (where.exe swiftCore.dll | Select-Object -First 1)
+          Copy-Item "$runtime\*.dll" $P
+          "{0:N0} MB" -f ((Get-ChildItem -Recurse $P | Measure-Object Length -Sum).Sum / 1MB)
+          Get-ChildItem $P | Select-Object -First 60 Name, Length
+          tar --zstd -cf host.tar.zst -C $P .
+      - uses: actions/upload-artifact@v4
+        with: { name: "host-${{ matrix.configuration }}", path: host.tar.zst, compression-level: 0, retention-days: 7 }
+      - name: First start
+        run: |
+          New-Item -ItemType Directory -Force first, sample | Out-Null
+          foreach ($job in @(@('signin'), @('general', '--sample', "$PWD\sample", '--open', 'settings.general'), @('main', '--sample', "$PWD\sample"))) {
+            $n = $job[0]; $a = @('--root', "$PWD\root-$n", '--day') + $job[1..9] + @('--wait', '8', '--shot', "$PWD\first\$n.png", '--tree', "$PWD\first\$n.json")
+            $p = Start-Process "$PWD\pack\Telegram.exe" -ArgumentList $a -PassThru -RedirectStandardError "first\$n.err" -RedirectStandardOutput "first\$n.out"
+            $null = $p.Handle
+            $p.WaitForExit(180000) | Out-Null
+            "FACT start $n " + $(if ($p.HasExited) { $p.ExitCode } else { $p.Kill(); 'hang' })
+            Get-Content "first\$n.err" -Tail 15
+          }
+          Get-ChildItem first
+          exit 0
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "first-${{ matrix.configuration }}", path: first, if-no-files-found: ignore }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "logs-${{ matrix.configuration }}", path: "*.log" }
