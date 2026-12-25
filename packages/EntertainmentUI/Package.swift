@@ -44,7 +44,8 @@ package = Package(
         .testTarget(name: "EntertainmentUITests", dependencies: [
             "EntertainmentUI", "SharedCore", "TelegramContext", "TelegramUtils", "AppAnalytics", "ChatModeTypes",
         ] + (portableOnly ? [] : [.product(name: "LoomAppKit", package: "LoomAppKit")]),
-                    exclude: portableOnly ? ["EntertainmentHostedPageViewMacTests.swift", "ReactionsWindowContentViewTests.swift"] : []),
+                    exclude: portableOnly ? ["EntertainmentHostedPageViewMacTests.swift", "ReactionsWindowContentViewMacTests.swift"] : [],
+                    linkerSettings: [.unsafeFlags(["-Xlinker", "/STACK:8388608"], .when(platforms: [.windows]))]),
     ]
 )
 } else {
