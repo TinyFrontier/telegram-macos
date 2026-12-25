@@ -30,3 +30,26 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "canary", path: out, retention-days: 5 }
+  sweep:
+    needs: canary
+    strategy:
+      fail-fast: false
+      matrix: { shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    timeout-minutes: 110
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: host, run-id: 51781386076, github-token: "${{ github.token }}" }
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 -- packages/Loom
+          D=packages/TelegramHost/.build/x86_64-unknown-linux-gnu/debug
+          mkdir -p $D && tar --zstd -xf host.tar.zst -C $D && rm host.tar.zst
+          xvfb-run -a -s '-screen 0 1920x1440x24' python3 -B ci/chat.py $D/Telegram out full ${{ matrix.shard }} 12
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "chat-${{ matrix.shard }}", path: out, retention-days: 5 }

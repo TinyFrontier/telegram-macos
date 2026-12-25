@@ -66,3 +66,53 @@ def canary():
         print("CANARY", r["name"], r["code"], r["seconds"], "s", r["count"], "new", [t for t in r["texts"] if t not in base[r["chat"]]["texts"]][:25], flush=True)
     return bad
 if mode == "canary": sys.exit(canary() > 0)
+PLANS = [("--day", None, None)] * 8 + [("--night", None, None), ("--day", "640x600", None), ("--day", "1700x1100", None), ("--day", None, {"TG_OFFLINE_SEED_STORIES": "1", "TG_OFFLINE_SEED_TABS": "1", "TG_OFFLINE_SEED_UNREAD": "3"})]
+theme, size, env = PLANS[shard]
+twins = [i for i, p in enumerate(PLANS) if p == PLANS[shard]]
+turn, turns = twins.index(shard), len(twins)
+def key(e): return (e["kind"], e.get("id", ""), e.get("text", ""), tuple(e["frame"]))
+def mark(r): return hash(tuple(sorted(key(e)[:3] for e in r["elements"])))
+def targets(r, old=()):
+    known, out, places = {key(e) for e in old}, [], set()
+    w, h = max((e["frame"][2:] for e in r["elements"]), default=(0, 0))
+    for e in r["elements"]:
+        x, y = middle(e)
+        if e.get("tappable") and key(e) not in known and 0 < x < w and 0 < y < h and min(e["frame"][2:]) > 3 and (x, y) not in places:
+            places.add((x, y)); out.append((x, y, e.get("id") or e.get("text") or e["kind"]))
+    return out
+EDITS = [["--type", "Hello lab"], ["--type", "Hello lab", "--key", "return"], ["--type", "один\nдва 👩‍👩‍👧 end", "--key", "delete", "--key", "delete", "--key", "delete", "--key", "delete", "--key", "delete"], ["--type", "Hello lab", "--key", "ctrl-a", "--key", "delete"],
+         ["--type", "Hello lab", "--key", "ctrl-a", "--key", "ctrl-b", "--key", "return"], ["--type", "Hello lab", "--key", "ctrl-z", "--key", "ctrl-shift-z"], ["--type", "**bold** __it__ `code` ||hid||", "--key", "return"], ["--type", "@"], ["--type", "/"], ["--type", ":smi"], ["--type", "x" * 3000], ["--type", "x" * 3000, "--key", "return"],
+         ["--type", "\n".join(map(str, range(40)))], ["--key", "up"], ["--key", "ctrl-up"], ["--key", "ctrl-up", "--type", "answer", "--key", "return"], ["--type", "one", "--key", "return", "--type", "two", "--key", "return", "--key", "up", "--type", " more", "--key", "return"], ["--key", "escape"], ["--key", "ctrl-f"], ["--key", "ctrl-f", "--type", "report"], ["--key", "ctrl-f", "--type", "zzzz"], ["--key", "ctrl-k", "--type", "lab"],
+         ["--key", "tab", "--key", "tab", "--key", "return"], ["--key", "pageup"], ["--key", "pagedown"], ["--commit", "привет"], ["--preedit", "に", "--commit", "日本"]]
+def full():
+    make_sample()
+    pool, bases, queue = concurrent.futures.ThreadPoolExecutor(4), {}, deque()
+    for c, r in zip(CHATS, pool.map(lambda c: run(f"{shard}~open~{c}", c, [], theme, size, env), CHATS)): bases[c] = r
+    seen, first = {mark(r) for r in bases.values()}, []
+    for c, r in bases.items():
+        w, h = max((e["frame"][2:] for e in r["elements"]), default=(1000, 700))
+        first += [(c, ["--scroll", f"{w*2//3},{h//2},0,{d}"], "scroll", 1) for d in (300, 5000, -5000)] + [(c, ["--scroll", f"{w//6},{h//2},0,{d}"], "listscroll", 1) for d in (300, -300)] + [(c, s, "edit", 1) for s in EDITS]
+        for x, y, n in targets(r): first += [(c, ["--click", f"{x},{y}"], n, 1), (c, ["--menu", f"{x},{y}"], "menu~" + n, 1), (c, ["--hover", f"{x},{y}"], "hover~" + n, 3), (c, ["--select", f"{x-15},{y},{x+15},{y},2"], "select~" + n, 3)]
+    print("FACT first", len(first), "bases", {c: r["count"] for c, r in bases.items()}, flush=True)
+    queue.extend(first[turn::turns])
+    number = [0]
+    def step(job):
+        c, steps, n, depth = job
+        with lock: number[0] += 1; i = number[0]
+        r = run(f"{shard}~{i}~{c}~{n[:50]}", c, steps, theme, size, env)
+        with lock:
+            state = mark(r); fresh = state not in seen; seen.add(state)
+        if r["code"] != 0 or not fresh or depth >= 3: return []
+        after = targets(r, bases[c]["elements"])[:30]
+        kids = [(c, [*steps, "--wait", "1.5", "--click", f"{x},{y}"], n[:24] + "~" + m, depth + 1) for x, y, m in after]
+        return kids + [(c, [*steps, "--wait", "1.5", "--menu", f"{x},{y}"], n[:24] + "~menu~" + m, 3) for x, y, m in after[:8]] + [(c, [*steps, "--wait", "1.5", "--key", "escape"], n[:24] + "~escape", 3)]
+    active = set()
+    while (queue or active) and time.time() - began < budget:
+        while queue and len(active) < 4: active.add(pool.submit(step, queue.popleft()))
+        done, active = concurrent.futures.wait(active, timeout=5, return_when=concurrent.futures.FIRST_COMPLETED)
+        for f in done:
+            try: queue.extend(f.result())
+            except Exception as error: print("FACT script", repr(error)[:300], flush=True)
+    print("FACT total", len(results), "ok", sum(r["code"] == 0 for r in results), "bad", sum(r["code"] != 0 for r in results), "states", len(seen), "left", len(queue), flush=True)
+    pool.shutdown(wait=True, cancel_futures=True)
+if mode == "full": full()
