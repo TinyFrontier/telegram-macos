@@ -42,8 +42,8 @@ jobs:
           (cd e/native && cargo build --release -q)
           (cd packages/Loom/Devkit/gpui && cargo rustc -q --locked --release --lib --crate-type cdylib --features capture)
           cd packages/TelegramHost
-          mkdir -p ../../stub && clang -shared -o ../../stub/libcall_engine.so -x c /dev/null
-          swift build --build-tests -Xswiftc -use-ld=lld -Xlinker -L$GITHUB_WORKSPACE/stub -Xlinker -rpath=$GITHUB_WORKSPACE/stub -Xlinker --unresolved-symbols=ignore-all -Xlinker -lfreetype -Xlinker -lfontconfig > ../../build.log 2>&1 && r=0 || r=$?
+          mkdir -p ../../stub && (cd ../.. && python3 -B ci/stub.py stub/stub.c) && clang -shared -fPIC -o ../../stub/libcall_engine.so ../../stub/stub.c
+          swift build --build-tests -Xswiftc -use-ld=lld -Xlinker -L$GITHUB_WORKSPACE/stub -Xlinker -rpath=$GITHUB_WORKSPACE/stub -Xlinker -lfreetype -Xlinker -lfontconfig > ../../build.log 2>&1 && r=0 || r=$?
           grep -E "error:|undefined" ../../build.log | sort -u | head -60 | sed 's/^/FACT /' || true
           [ $r = 0 ] || tail -40 ../../build.log
           exit $r
@@ -60,7 +60,7 @@ jobs:
           while read -r only times; do
             for n in $(seq $times); do
               log=../../test-$(echo "$only" | tr -c 'A-Za-z0-9\n' _)-$n.log
-              SWIFT_BACKTRACE=enable=yes,color=no,threads=all,limit=60,interactive=no timeout 2400 swift test --skip-build -Xswiftc -use-ld=lld -Xlinker -L$GITHUB_WORKSPACE/stub -Xlinker -rpath=$GITHUB_WORKSPACE/stub -Xlinker --unresolved-symbols=ignore-all -Xlinker -lfreetype -Xlinker -lfontconfig --filter "$only" > $log 2>&1 < /dev/null && r=0 || { r=$?; fail=1; }
+              SWIFT_BACKTRACE=enable=yes,color=no,threads=all,limit=60,interactive=no timeout 2400 swift test --skip-build -Xswiftc -use-ld=lld -Xlinker -L$GITHUB_WORKSPACE/stub -Xlinker -rpath=$GITHUB_WORKSPACE/stub -Xlinker -lfreetype -Xlinker -lfontconfig --filter "$only" > $log 2>&1 < /dev/null && r=0 || { r=$?; fail=1; }
               echo "FACT $only run $n exit $r"
               grep -aE "error:|Executed|atal|ssertion|passed|failed" $log | cut -c1-300 | sed 's/^/FACT /' || true
             done
