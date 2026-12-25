@@ -28,12 +28,13 @@ jobs:
         with: { persist-credentials: false }
       - name: Sources
         run: |
-          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie third-party/widget-sandbox third-party/twidget
           rm -rf submodules/telegram-ios
           git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
           git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
           python3 -B tools/engine/stage.py $PWD/e
           rm -rf e/cache/lean-*
+          (export TELEGRAM_ENGINE=$PWD/e; swift package --package-path packages/TelegramHost describe > /dev/null)
       - name: Build
         shell: bash
         run: |
