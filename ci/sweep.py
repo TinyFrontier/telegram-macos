@@ -1,4 +1,4 @@
-import concurrent.futures, glob, json, os, shutil, signal, subprocess, sys, tempfile
+import concurrent.futures, glob, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, random
 from pathlib import Path
 program, out, mode, shard, shards = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 out.mkdir(parents=True, exist_ok=True)
@@ -20,10 +20,18 @@ def run(name, steps):
 def slim(result):
     texts = [e["text"] for e in result["elements"] if e.get("text")]
     return {k: result[k] for k in ("name", "steps", "code", "log")} | {"count": len(result["elements"]), "texts": texts[:60]}
-results = []
+results, lock, began, budget = [], threading.Lock(), time.time(), 75 * 60
+def note(result):
+    with lock:
+        results.append(slim(result))
+        if result["code"] not in (0, 1): print("FACT", result["code"], result["name"], next((l for l in result["log"].splitlines() if "atal" in l or "rash" in l or "recondition" in l), "")[:300], flush=True)
+        (out / f"results-{shard}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    return result
+def tap(job):
+    if time.time() - began < budget: note(run(*job))
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
-    pages = list(pool.map(lambda i: run(i, ["--open", i, "--wait", "3"]), ids[shard::shards]))
-    results += map(slim, pages)
+    pages = list(pool.map(lambda i: note(run(i, ["--open", i, "--wait", "3"])), ids[shard::shards]))
+    print("pages", len(pages), round(time.time() - began), "s", flush=True)
     if mode == "tap":
         jobs = []
         for page in pages:
@@ -31,8 +39,6 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
             seen = list(dict.fromkeys(e["id"] for e in page["elements"] if e.get("id")))
             jobs += [(page["name"] + "~" + i.replace("/", "_")[:80], ["--open", page["name"], "--wait", "3", "--tap", i, "--wait", "2"]) for i in seen[:40]]
         print("taps", len(jobs), flush=True)
-        results += map(slim, pool.map(lambda j: run(*j), jobs))
-(out / f"results-{shard}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
-for r in results:
-    if r["code"] not in (0, 1): print("FACT", r["code"], r["name"], next((l for l in r["log"].splitlines() if "atal" in l or "rash" in l or "recondition" in l), "")[:300])
+        random.Random(1).shuffle(jobs)
+        list(pool.map(tap, jobs))
 print("FACT total", len(results), "ok", sum(r["code"] == 0 for r in results), "one", sum(r["code"] == 1 for r in results), "other", sum(r["code"] not in (0, 1) for r in results))
