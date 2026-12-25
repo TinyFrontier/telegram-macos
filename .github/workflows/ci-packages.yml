@@ -1,7 +1,7 @@
 name: Packages
 on:
   push:
-    branches: [ci-export-windows]
+    branches: [ci-win-engine]
 permissions:
   contents: read
 concurrency:
@@ -21,6 +21,11 @@ jobs:
       - run: git config --global core.longpaths true && git config --global core.symlinks true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
+      - &swift
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
       - &sources
         name: Sources
         run: |
@@ -53,11 +58,7 @@ jobs:
       - run: git config --global core.longpaths true && git config --global core.symlinks true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
-      - &swift
-        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
-        with:
-          swift-version: swift-6.4.4-release
-          swift-build: 6.4.4-RELEASE
+      - *swift
       - *sources
       - if: matrix.package == 'StarsUI'
         run: |
@@ -80,22 +81,3 @@ jobs:
           Select-String -Path test.log -Pattern 'error:|Fatal|crashed|Executed|Test run with|no tests|recorded an issue|skipped' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
           if ($r) { Get-Content test.log -Tail 40 }
           exit $r
-  plain:
-    name: Without the engine
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - run: git config --global core.longpaths true && git config --global core.symlinks true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false }
-      - *swift
-      - name: Test
-        run: |
-          git config --global url."https://github.com/".insteadOf "git@github.com:"
-          git submodule update --init --depth 1 -- packages/Loom
-          foreach ($p in 'ApiCredentials','BroadcastPlayback','ColorPalette','HiddenChats','HotKey','PlatformIsolation','ImageDecodePortable','MediaPlayerCore','Strings','TelegramIconsTheme','LockdownMode','LoomTelegram','LoomTelegramAPI','PlatformServices') {
-            swift test --package-path packages/$p --scratch-path .build/$p $env:X.Split(' ') *> "$p.log"
-            "FACT $p exit $LASTEXITCODE"
-            Select-String -Path "$p.log" -Pattern 'error:|Fatal|crashed|Executed|no tests|recorded an issue' | Where-Object Line -notmatch 'warning:' | ForEach-Object { "FACT $p " + $_.Line } | Select-Object -Unique -Last 14
-          }
-          exit 0
