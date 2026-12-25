@@ -1,0 +1,32 @@
+name: Chat sweep
+on:
+  push:
+    branches: [ci-chat-sweep]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chat-sweep
+  cancel-in-progress: true
+env:
+  PACKAGES: git build-essential python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb fonts-dejavu-core cmake
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    timeout-minutes: 30
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: host, run-id: 51781386076, github-token: "${{ github.token }}" }
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 -- packages/Loom
+          D=packages/TelegramHost/.build/x86_64-unknown-linux-gnu/debug
+          mkdir -p $D && tar --zstd -xf host.tar.zst -C $D && rm host.tar.zst
+          xvfb-run -a -s '-screen 0 1920x1440x24' python3 -B ci/chat.py $D/Telegram out canary 0 1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "canary", path: out, retention-days: 5 }
