@@ -23,6 +23,7 @@ jobs:
         with: { name: host, run-id: 51782760888, github-token: "${{ github.token }}" }
       - run: |
           git config --global --add safe.directory '*'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --depth 1 -- packages/Loom
           D=packages/TelegramHost/.build/x86_64-unknown-linux-gnu/debug
           mkdir -p $D && tar --zstd -xf host.tar.zst -C $D && rm host.tar.zst
@@ -46,6 +47,7 @@ jobs:
         with: { name: host, run-id: 51782760888, github-token: "${{ github.token }}" }
       - run: |
           git config --global --add safe.directory '*'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --depth 1 -- packages/Loom
           D=packages/TelegramHost/.build/x86_64-unknown-linux-gnu/debug
           mkdir -p $D && tar --zstd -xf host.tar.zst -C $D && rm host.tar.zst
