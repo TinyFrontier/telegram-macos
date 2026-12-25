@@ -1,0 +1,83 @@
+name: Packages
+on:
+  push:
+    branches: [ci-device-win]
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
+env:
+  E: ${{ github.workspace }}\e
+  X: -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [TelegramHost]
+    name: ${{ matrix.package }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      TELEGRAM_ENGINE: ${{ github.workspace }}\e
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - name: Sources
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+          if (Test-Path submodules/telegram-ios) { Remove-Item -Recurse -Force submodules/telegram-ios }
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
+          python -B tools/engine/stage.py $env:E.Replace('\', '/')
+          exit $LASTEXITCODE
+      - run: cargo build --release --manifest-path "$env:E/native/Cargo.toml"
+      - run: |
+          cd packages/Loom/Devkit/gpui
+          cargo rustc -q --locked --release --lib --crate-type cdylib --features capture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/release/loom_gpui.dll.lib target/release/loom_gpui.lib
+      - name: Build
+        run: |
+          swift --version
+          New-Item -ItemType Directory stub | Out-Null
+          Set-Content stub/empty.c 'int call_engine_stub_unused;'
+          clang -c stub/empty.c -o stub/empty.obj
+          lld-link /lib /out:stub/call_engine.lib stub/empty.obj
+          $W = $PWD.Path.Replace('\', '/')
+          $env:LOOM_HOST_LIBRARY = "$W/packages/Loom/Devkit/gpui/target/release"
+          $F = $env:X.Split(' ') + @('-Xlinker', "/LIBPATH:$W/stub", '-Xlinker', '/FORCE:UNRESOLVED')
+          swift build --build-tests --package-path packages/TelegramHost --scratch-path .build/p @F *> build.log
+          $r = $LASTEXITCODE
+          Select-String -Path build.log -Pattern 'error:|Assertion failed|Stack dump|While |undefined symbol|Build complete' | Where-Object Line -notmatch 'warning:' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 60
+          if ($r) { Get-Content build.log -Tail 40; exit $r }
+          $B = (swift build --package-path packages/TelegramHost --scratch-path .build/p @F --show-bin-path | Select-Object -Last 1).Trim()
+          Copy-Item "$env:LOOM_HOST_LIBRARY/loom_gpui.dll" $B
+          Get-ChildItem "$env:E/native/target/release/*.dll" | Copy-Item -Destination $B
+          Copy-Item -Recurse Telegram-Mac/en.lproj $B
+          Copy-Item Resources/tgs/*.tgs, Resources/data/PhoneCountries.txt, Resources/data/mime-types.txt, Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_64.png $B
+          Copy-Item -Recurse Resources/data/builtin-wallpaper-svg $B
+          $fail = 0
+          foreach ($n in 1..4) {
+            $only = if ($n -eq 4) { '.' } else { 'DeviceNameTests' }
+            swift test --skip-build --package-path packages/TelegramHost --scratch-path .build/p @F --filter $only *> test-$n.log
+            $r = $LASTEXITCODE
+            "FACT run $n $only exit $r"
+            if ($r) { $fail = 1 }
+            Select-String -Path test-$n.log -Pattern 'error:|Fatal|crashed|Executed|passed|failed|skipped' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 90
+          }
+          exit $fail
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: logs, path: "*.log" }
