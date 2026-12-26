@@ -1,0 +1,21 @@
+Meeting on Friday
+Room 214 at 15:30
+
+Ono
+
+[m];
+
+	libtesseract.so.5 (libc6,x86-64) => /lib/x86_64-linux-gnu/libtesseract.so.5
+	liblept.so.5 (libc6,x86-64) => /lib/x86_64-linux-gnu/liblept.so.5
+total 14356
+drwxr-xr-x+ 4 root root     4096 Dec 26 11:35 .
+drwxr-xr-x+ 3 root root     4096 Dec 26 11:35 ..
+drwxr-xr-x+ 2 root root     4096 Dec 26 11:35 configs
+-rw-r--r--+ 1 root root  4113088 Oct 30  2019 eng.traineddata
+-rw-r--r--+ 1 root root 10562727 Oct 30  2019 osd.traineddata
+-rw-r--r--+ 1 root root      572 Apr  7  2024 pdf.ttf
+drwxr-xr-x+ 2 root root     4096 Dec 26 11:35 tessconfigs
+
+runner      7953    6569  0 11:47 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/DocumentRecognitionService
+
+alive
