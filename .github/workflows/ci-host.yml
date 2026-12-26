@@ -1,0 +1,74 @@
+name: Host test
+on:
+  push:
+    branches: [ci-files-host-after]
+permissions:
+  contents: read
+concurrency:
+  group: ci-files-host-after
+  cancel-in-progress: true
+env:
+  PACKAGES: build-essential python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb fonts-dejavu-core cmake
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+      volumes: ["/usr/share/dotnet:/h/dotnet", "/usr/local/lib/android:/h/android", "/opt/ghc:/h/ghc"]
+    timeout-minutes: 150
+    steps:
+      - run: rm -rf /h/dotnet/* /h/android/* /h/ghc/* || true; df -h .
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES > /dev/null
+      - run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory '*'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: Sources
+        run: |
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie third-party/widget-sandbox third-party/twidget
+          rm -rf submodules/telegram-ios
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
+          python3 -B tools/engine/stage.py $PWD/e
+          rm -rf e/cache/lean-*
+          (export TELEGRAM_ENGINE=$PWD/e; swift package --package-path packages/TelegramHost describe > /dev/null)
+      - name: Build
+        shell: bash
+        run: |
+          export TELEGRAM_ENGINE=$PWD/e LOOM_HOST_LIBRARY=$PWD/packages/Loom/Devkit/gpui/target/release
+          (cd e/native && cargo build --release -q)
+          (cd packages/Loom/Devkit/gpui && cargo rustc -q --locked --release --lib --crate-type cdylib --features capture)
+          cd packages/TelegramHost
+          mkdir -p ../../stub && (cd ../.. && python3 -B ci/stub.py stub/stub.c) && clang -shared -fPIC -o ../../stub/libcall_engine.so ../../stub/stub.c
+          swift build --build-tests -Xlinker -L$GITHUB_WORKSPACE/stub -Xlinker -rpath=$GITHUB_WORKSPACE/stub -Xlinker -lfreetype -Xlinker -lfontconfig > ../../build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|undefined" ../../build.log | sort -u | head -60 | sed 's/^/FACT /' || true
+          [ $r = 0 ] || tail -40 ../../build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          export TELEGRAM_ENGINE=$PWD/e LOOM_HOST_LIBRARY=$PWD/packages/Loom/Devkit/gpui/target/release HOME=$(mktemp -d)
+          cd packages/TelegramHost
+          O=$PWD/.build/debug; R=$PWD/../..
+          ln -s $R/Telegram-Mac/en.lproj $O/en.lproj
+          for f in $R/Resources/tgs/*.tgs $R/Resources/data/PhoneCountries.txt $R/Resources/data/builtin-wallpaper-svg $R/Resources/data/mime-types.txt $R/Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_64.png; do [ -e $O/$(basename $f) ] || ln -s $f $O/$(basename $f); done
+          fail=0
+          ulimit -c 0
+          while read -r only times; do
+            for n in $(seq $times); do
+              log=../../test-$(echo "$only" | tr -c 'A-Za-z0-9\n' _)-$n.log
+              SWIFT_BACKTRACE=enable=yes,color=no,threads=all,limit=60,interactive=no timeout 2400 swift test --skip-build -Xlinker -L$GITHUB_WORKSPACE/stub -Xlinker -rpath=$GITHUB_WORKSPACE/stub -Xlinker -lfreetype -Xlinker -lfontconfig --filter "$only" > $log 2>&1 < /dev/null && r=0 || { r=$?; fail=1; }
+              echo "FACT $only run $n exit $r"
+              grep -aE "error:|Executed|atal|ssertion|passed|failed" $log | cut -c1-300 | sed 's/^/FACT /' || true
+            done
+          done <<'CASES'
+          AccountListCopyTests|DataRemovalTests|StartLinksTests|SecretsFolderTests|DatabaseKeyTests 2
+          . 1
+          CASES
+          exit $fail
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: logs, path: "*.log" }
