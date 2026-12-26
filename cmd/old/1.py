@@ -1,0 +1,10 @@
+def step():
+    d=top/"files"; d.mkdir(exist_ok=True)
+    with open(d/"big-film.mp4","wb") as f: f.truncate(5*1024**3)
+    (d/"small-note.txt").write_text("small\n")
+    start(root="r1", wait=14)
+    sh("wmctrl -lG")
+    subprocess.Popen(["pcmanfm","--no-desktop",str(d)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); time.sleep(5)
+    sh("wmctrl -r files -b remove,maximized_vert,maximized_horz; wmctrl -r files -e 0,1400,60,580,420; wmctrl -r Telegram -b remove,maximized_vert,maximized_horz; wmctrl -r Telegram -e 0,20,20,1340,840; sleep 2; wmctrl -lG")
+    shot("a")
+step()
