@@ -1,0 +1,5 @@
+-rw-r--r-- 1 runner runner 45382 Dec 26 12:27 /home/runner/work/telegram-macos/telegram-macos/sample/audio.m4a
+
+started, code None
+sound for 5.0 s peak 13738 pitch about 440 Hz
+alive
