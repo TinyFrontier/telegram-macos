@@ -42,15 +42,12 @@ public enum InputPasteboardParser {
         }
     }
 
-
-
-    
     public static func getPasteboardUrls(_ pasteboard: PlatformPasteboard, context: any AccountContextProtocol) -> Signal<[URL], NoError> {
         let items = pasteboard.pasteboardItems
         guard !items.isEmpty else { return .single([]) }
         let urls = items.compactMap(\.fileURL)
         let imageContent = urls.isEmpty ? isolatedImagePasteboardData(pasteboard) : nil
-        let files = acceptedFiles(urls, context: context)
+        let files = AppActions.sendable(urls, path: \.path, in: context).files
         if !files.isEmpty {
             return .single(files)
         }
@@ -72,11 +69,7 @@ public enum InputPasteboardParser {
         if first.types.contains(PlatformPasteboardType(rawValue: "com.apple.traditional-mac-plain-text")) {
             return true
         }
-        let files = acceptedFiles(urls, context: context)
-        if files.isEmpty && !urls.isEmpty {
-            return false
-        }
-        return files.isEmpty && !hasImage
+        return urls.isEmpty && !hasImage
     }
 
     public static func proccess(pasteboard:PlatformPasteboard, chatInteraction:ChatInteraction, window: PlatformWindow) -> Bool {
@@ -100,19 +93,12 @@ public enum InputPasteboardParser {
             }
 
             let previous = files.count
-            var rejectedForSize = false
             let isMediaReplacement = chatInteraction.presentation.interfaceState.editState?.canEditMedia == true && (files.count == 1 || imageData != nil)
             let journey = previous > 0 || imageData != nil ? chatInteraction.makeMediaAnalyticsJourney(context: analyticsContext, entry: .clipboard, mode: .media) : nil
 
-            
-            
-            files = acceptedFiles(files, context: chatInteraction.interactionContext) {
-                rejectedForSize = true
-            }
-
-            let afterSizeCheck = files.count
-            
-            if afterSizeCheck == 0 && previous != afterSizeCheck {
+            let sendable = AppActions.sendable(files, path: \.path, in: chatInteraction.interactionContext), rejectedForSize = !sendable.tooLarge.isEmpty
+            files = sendable.files
+            if files.isEmpty && previous > 0 {
                 if isMediaReplacement {
                     chatInteraction.rejectMediaReplacement(entry: .clipboard, mode: .media, context: analyticsContext, reason: rejectedForSize ? .sizeLimit : .fileUnavailable)
                 }
@@ -120,7 +106,7 @@ public enum InputPasteboardParser {
                 AppActions.perform(.featureShowFileLimit, chatInteraction.interactionContext, nil)
                 return false
             }
-            if afterSizeCheck < previous {
+            if files.count < previous {
                 journey?.blocked(rejectedForSize ? .sizeLimit : .fileUnavailable)
             }
             let rights = imageData == nil ? files.flatMap { possibleSendingRights(forFile: $0.path) } : [.banSendPhotos, .banSendFiles]
@@ -133,15 +119,10 @@ public enum InputPasteboardParser {
                 return false
             }
             
-            if files.count == 1, let editState = chatInteraction.presentation.interfaceState.editState, editState.canEditMedia {
+            if files.count == 1 || imageData != nil, chatInteraction.presentation.interfaceState.editState?.canEditMedia == true {
+                let source = imageData.map { importImage(imageData: $0, typeIdentifier: imageType) } ?? .single(files[0].path)
                 let replacement = chatInteraction.beginMediaReplacement(entry: .clipboard, mode: .media, context: analyticsContext)
-                _ = analyticsContext.preservingPresentation(Sender.generateMedia(for: MediaSenderContainer(path: files[0].path, isFile: false), account: chatInteraction.interactionContext.account, isSecretRelated: chatInteraction.peerId.namespace == Namespaces.Peer.SecretChat) |> deliverOnMainQueue).start(next: { [weak chatInteraction] media, _ in
-                    chatInteraction?.applyMediaReplacement(media, request: replacement)
-                })
-                return false
-            } else if let imageData = imageData, let editState = chatInteraction.presentation.interfaceState.editState, editState.canEditMedia {
-                let replacement = chatInteraction.beginMediaReplacement(entry: .clipboard, mode: .media, context: analyticsContext)
-                _ = analyticsContext.preservingPresentation(importImage(imageData: imageData, typeIdentifier: imageType) |> mapToSignal { path -> Signal<(Media, String), NoError> in
+                _ = analyticsContext.preservingPresentation(source |> mapToSignal { path -> Signal<(Media, String), NoError> in
                     guard let path else {
                         chatInteraction.failMediaReplacement(replacement, reason: .preparation)
                         LoomAppUI.info(L.unscoped.unknownError, for: window)
@@ -169,22 +150,11 @@ public enum InputPasteboardParser {
                 })
                 return false
             }
-   
         }
-        
-        
+
         return true
     }
     
-    private static func acceptedFiles(_ urls: [URL], context: any AccountContextProtocol, onSizeRejection: () -> Void = {}) -> [URL] {
-        urls.filter { url in
-            guard let size = fileSize(url.path) else { return false }
-            let accepted = AppActions.perform(.featureFileSizeLimitExceed, context, size) ?? true
-            if !accepted { onSizeRejection() }
-            return accepted
-        }
-    }
-
     private static func importImage(imageData: Data, compress: Bool = true, typeIdentifier: String? = nil) -> Signal<String?, NoError> {
         if typeIdentifier == "public.svg-image" {
             let rendered: Signal<LoomPixelImage?, NoError> = Signal { subscriber in

@@ -236,6 +236,19 @@ public extension AppAction where Input == Int64?, Output == Void {
     static var featureShowFileLimit: Self { .init("feature.showFileLimit") }
 }
 
+public extension AppActions {
+    static func sendable<File>(_ files: [File], path: (File) -> String, in context: any AccountContextProtocol) -> (files: [File], tooLarge: [(file: File, size: Int64)]) {
+        var tooLarge: [(file: File, size: Int64)] = []
+        let sendable = files.filter { file in
+            guard let size = fileSize(path(file)) else { return false }
+            let fits = perform(.featureFileSizeLimitExceed, context, size) ?? true
+            if !fits { tooLarge.append((file, size)) }
+            return fits
+        }
+        return (sendable, tooLarge)
+    }
+}
+
 public extension AppAction where Input == Account, Output == Signal<Int32, NoError> {
     static var featureAccountUnreadCount: Self { .init("feature.accountUnreadCount") }
 }

@@ -14,9 +14,7 @@ final class DraftTests: XCTestCase {
     private let friend = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(7_770_002))
 
     private func reach(_ isReached: () -> Bool, line: UInt = #line) {
-        let end = Date().addingTimeInterval(60)
-        while !isReached(), Date() < end { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
-        XCTAssertTrue(isReached(), line: line)
+        XCTAssertTrue(wait(until: isReached), line: line)
     }
 
     private func read<T>(_ context: StartContext, _ value: @escaping (Transaction) -> T) -> T? {

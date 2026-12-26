@@ -1,4 +1,4 @@
-import AppWiring
+@testable import AppWiring
 @testable import ChatListUI
 import FeatureNavigation
 import Foundation
@@ -277,6 +277,36 @@ final class AccountPagesTests: AccountPageTestCase {
         XCTAssertTrue(Self.wait { list.filterValue.tabs.contains(Self.lab) })
         XCTAssertTrue(page.handle("joined", [["name": "Lab", "joinedCount": 0, "folderId": 15]]))
         XCTAssertTrue(Self.wait { list.filterValue.filter == Self.lab })
+    }
+
+    func testAFileOverTheLimitSaysSoWhenItIsDroppedOnAChat() throws {
+        let context = try context, film = Self.folder.appendingPathComponent("film.mp4"), files = Value.list([.string(film.path)]), provider = LoomAsk.presentProvider
+        let quiet = TelegramGroup(id: Self.peerId(Namespaces.Peer.CloudGroup, 7_770_101), title: "Quiet", photo: [], participantCount: 2, role: .member, membership: .Member, flags: [],
+                                  defaultBannedRights: .init(flags: [.banSendFiles], untilDate: .max), migrationReference: nil, creationDate: 0, version: 0)
+        var notices: [String] = [], page: LoomScreenController?
+        AppActions.register(.featureFileSizeLimitExceed) { _, size in size <= 10 }
+        AppActions.register(.featureShowFileLimit) { _, _ in notices.append("limit") }
+        LoomAsk.presentProvider = { _, _, _, _, _, _, _, _ in notices.append("restriction") }
+        defer { AppHooks.installStars(); LoomAsk.presentProvider = provider }
+        try Data(count: 11).write(to: film)
+        try edit { $0.updatePeersInternal([quiet]) { $1 } }
+        for (chat, notice) in [(Self.alice, "limit"), (quiet.id, "restriction")] {
+            let last = page, before = notices
+            XCTAssertTrue(Self.start.open("chat.screen", state: ["peerId": .int(Int(chat.toInt64()))]))
+            XCTAssertTrue(Self.wait {
+                page = try? opened("chat.screen")
+                if page !== last { page?.onEvent?("dropEntered", [files, .bool(false)]) }
+                return page !== last && page?.loomView?.runtime.value(of: "dropCards") == .list(["file"])
+            })
+            XCTAssertEqual(notices, before)
+            page?.onEvent?("dropped", ["file", "dropped"])
+            XCTAssertEqual(notices, before + [notice])
+        }
+
+        let rows = try XCTUnwrap(MainShellCore<StartContext>.owner(of: context.bindings.mainController())?.chatList.loomRows), row = "cp" + text(Self.alice) + "."
+        XCTAssertTrue(Self.wait { rows.entries.keys.contains { $0.hasPrefix(row) } }, "\(rows.entries.keys)")
+        rows.onDrop?(try XCTUnwrap(rows.entries.keys.first { $0.hasPrefix(row) }), [film.path], "dropped")
+        XCTAssertEqual(notices, ["limit", "restriction", "limit"])
     }
 
     func testThePageOfAFolderLinkKnowsWhichChatsCanBeShared() throws {
