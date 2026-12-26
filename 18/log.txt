@@ -1,0 +1,8 @@
+TARGETS
+TIMESTAMP
+MULTIPLE
+image/png
+19604
+
+(171, 171) RGBA
+alive
