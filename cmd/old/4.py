@@ -1,0 +1,10 @@
+def back(row=355): key("escape"); time.sleep(.5); click(170,row,1.5)
+def one(): click(1750,380,.4)
+def step():
+    back(); one(); copy(BIG); click(600,825,.6); key("ctrl","v"); time.sleep(2); shot("pastebig")
+    back(); copy(NOTE); click(600,825,.6); key("ctrl","v"); time.sleep(2); shot("pastesmall")
+    back(215); one(); dnd(BIG,(840,300),"channel")
+    back(); one(); right(1190,512,1.5); shot("menu"); key("escape"); time.sleep(.8)
+    back(); click(332,827,2.5); shot("clip"); sh("wmctrl -lG")
+    sheet("pastebig","pastesmall","channel-over","channel-after","menu","clip",cols=2,width=1000)
+step()
