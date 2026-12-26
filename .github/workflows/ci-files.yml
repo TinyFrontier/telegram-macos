@@ -1,0 +1,42 @@
+name: Files
+on:
+  push:
+    branches: [ci-files-keys]
+permissions:
+  contents: read
+concurrency:
+  group: files-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  keys:
+    strategy:
+      fail-fast: false
+      matrix: { side: [after, before] }
+    name: keys ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    steps:
+      - run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - if: matrix.side == 'faulty'
+        run: git fetch -q --depth 1 origin f7f1f32b4a650c2fd1ffd43f2419af8bf1174fcc && git checkout f7f1f32b4a650c2fd1ffd43f2419af8bf1174fcc -- packages/PlatformServices/Sources
+      - name: Build
+        shell: bash
+        run: |
+          swift build --build-tests --package-path submodules/BuildConfig > build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|Build complete|PlatformServices/Platform(FileLock|Files|OpenFile|RegularFiles).swift.*warning:" build.log | sort -u > facts || true
+          sed 's/^/FACT /' facts
+          [ $r = 0 ] || tail -40 build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          mkdir -p /tmp/plain; chown -R 1001 . /tmp/plain; rm -f /tmp/*.lock
+          HOME=/tmp/plain setpriv --reuid=1001 --regid=1001 --clear-groups swift test --skip-build --package-path submodules/BuildConfig > test.log 2>&1 && r=0 || r=$?
+          grep -E "error:|atal|Executed|ReadOnly" test.log > facts || true
+          sed 's/^/FACT /' facts
+          exit $r
