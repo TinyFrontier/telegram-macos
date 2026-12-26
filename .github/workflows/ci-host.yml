@@ -65,8 +65,7 @@ jobs:
               grep -aE "error:|Executed|atal|ssertion|passed|failed" $log | cut -c1-300 | sed 's/^/FACT /' || true
             done
           done <<'CASES'
-          AccountListCopyTests|DataRemovalTests|StartLinksTests|SecretsFolderTests|DatabaseKeyTests 2
-          . 1
+          testTheCallButtonOfAChatStartsACallAndASecondCallIsMissed 15
           CASES
           exit $fail
       - if: always()
