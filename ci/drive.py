@@ -52,13 +52,13 @@ store = top.parent / "store"; shutil.rmtree(store, ignore_errors=True); store.mk
 git("init", "-q", cwd=store); git("config", "user.name", "ci", cwd=store); git("config", "user.email", "ci@localhost", cwd=store)
 def send(n):
     git("add", "-A", cwd=store); git("commit", "-q", "-m", str(n), cwd=store)
-    r = git("push", "-q", "-f", url, f"HEAD:refs/heads/ci-live-{target}", cwd=store)
+    r = git("push", "-q", "-f", url, f"HEAD:refs/heads/ci-small-live-{target}", cwd=store)
     if r.returncode: print("push failed", r.stderr.replace(os.environ["GH_TOKEN"], "***")[-300:], file=sys.__stdout__, flush=True)
 step_n, last = 1, time.time()
 (store / "ready").write_text(str(g.size())); send("ready")
 space = globals()
 while time.time() - last < 3000:
-    r = git("fetch", "-q", "--depth", "1", url, "+refs/heads/ci-live:refs/ci/live")
+    r = git("fetch", "-q", "--depth", "1", url, "+refs/heads/ci-small-cmd:refs/ci/live")
     c = git("show", f"refs/ci/live:cmd/{target}/{step_n}.py")
     if c.returncode: time.sleep(3); continue
     out = store / str(step_n); out.mkdir(); buffer = io.StringIO()
