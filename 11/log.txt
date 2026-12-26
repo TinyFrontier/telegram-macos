@@ -1,0 +1,56 @@
+-rwxr-xr-x  1 runner runner  18081536 Dec 26 11:21 CallAudioService
+-rwxr-xr-x  1 runner runner  31234272 Dec 26 11:21 CallPartsService
+-rwxr-xr-x  1 runner runner  18081536 Dec 26 11:21 CallVideoService
+-rwxr-xr-x  1 runner runner  19153512 Dec 26 11:32 CodeHighlightService
+-rwxr-xr-x  1 runner runner  83270072 Dec 26 11:25 DocumentFastService
+-rwxr-xr-x  1 runner runner  83367512 Dec 26 11:26 DocumentRecognitionService
+-rwxr-xr-x  1 runner runner  83270040 Dec 26 11:25 DocumentService
+-rwxr-xr-x  1 runner runner  39363312 Dec 26 11:26 ImageDecodeService
+-rw-r--r--  1 runner runner    257392 Dec 26 11:11 LinuxServices.o
+-rwxr-xr-x  1 runner runner  23702400 Dec 26 11:26 LiveCaptionsService
+-rwxr-xr-x  1 runner runner  67852768 Dec 26 11:31 LoomAssetService
+-rwxr-xr-x  1 runner runner 126730336 Dec 26 11:31 LoomCompileService
+-rwxr-xr-x  1 runner runner  23947752 Dec 26 11:32 LottieRenderService
+-rwxr-xr-x  1 runner runner  35198432 Dec 26 11:31 MediaDecodeService
+-rwxr-xr-x  1 runner runner  35198480 Dec 26 11:31 MediaDecodeStandbyService
+-rwxr-xr-x  1 runner runner  26270200 Dec 26 11:32 ModelPreviewService
+-rw-r--r--  1 runner runner  36771640 Dec 26 11:08 PlatformServices.o
+-rwxr-xr-x  1 runner runner 109582416 Dec 26 11:30 loom-app-host
+total 132
+drwxr-xr-x  2 runner runner   4096 Dec 26 11:37 .
+drwxr-xr-x 29 runner runner   4096 Dec 26 11:37 ..
+-rw-r--r--  1 runner runner   1733 Dec 26 11:37 animation.mp4
+-rw-r--r--  1 runner runner   2452 Dec 26 11:37 audio.m4a
+-rw-r--r--  1 runner runner    193 Dec 26 11:37 document.pdf
+-rw-r--r--  1 runner runner   1821 Dec 26 11:37 photo.jpg
+-rw-r--r--  1 runner runner 101735 Dec 26 11:37 photo.png
+-rw-r--r--  1 runner runner   2101 Dec 26 11:37 sticker.tgs
+-rw-r--r--  1 runner runner   2867 Dec 26 11:37 video.mp4
+
+      1 The system keyring can't keep the key of the databases, so /home/runner/work/telegram-macos/telegram-macos/root holds it unprotected
+      1 2026-12-26 11:44:43.089 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=2 destroyed=1
+      1 2026-12-26 11:44:31.212 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=0 destroyed=0
+      1 2026-12-26 11:44:22.488 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=1 destroyed=1
+      1 2026-12-26 11:43:34.407 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=1 destroyed=1
+      1 2026-12-26 11:42:38.368 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=1 destroyed=1
+      1 2026-12-26 11:41:34.274 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=1 destroyed=1
+      1 2026-12-26 11:40:28.274 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=0 destroyed=0
+      1 2026-12-26 11:40:03.591 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=2 destroyed=2
+      1 2026-12-26 11:39:15.038 Telegram[4623:8e6cc3c0] emoji panel churn/s: layers created=1 reused=0 players created=0 destroyed=1
+      1 2026-12-26 11:37:28.116 Telegram[4623:1bfff6c0] OfflineAccountSeed: switched to the offline account
+LD_LIBRARY_PATH=/home/runner/work/telegram-macos/telegram-macos/app:/home/runner/work/telegram-macos/telegram-macos/rt/linux
+
+== ImageDecodeService
+code 0
+== LottieRenderService
+code 0
+[  617.652616] docker0: port 1(veth87432fd) entered blocking state
+[  617.652621] docker0: port 1(veth87432fd) entered forwarding state
+[  617.741299] docker0: port 1(veth87432fd) entered disabled state
+[  617.741338] vethdc2287c: renamed from eth0
+[  617.750933] docker0: port 1(veth87432fd) entered disabled state
+[  617.752511] veth87432fd (unregistering): left allmulticast mode
+[  617.752515] veth87432fd (unregistering): left promiscuous mode
+[  617.752519] docker0: port 1(veth87432fd) entered disabled state
+
+alive
