@@ -1,0 +1,209 @@
+name: Files
+on:
+  push:
+    branches: [ci-files-platform]
+permissions:
+  contents: read
+concurrency:
+  group: files-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix: { side: [after] }
+    name: linux ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    steps:
+      - run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - name: Build
+        shell: bash
+        run: |
+          swift build --build-tests --package-path packages/PlatformServices > build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|Build complete|PlatformServices/Platform(FileLock|Files|OpenFile|RegularFiles).swift.*warning:" build.log | sort -u > facts || true
+          sed 's/^/FACT /' facts
+          [ $r = 0 ] || tail -40 build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          swift test --skip-build --package-path packages/PlatformServices > test.log 2>&1 && r=0 || r=$?
+          grep -E "error:|atal|Executed|FileLockTests" test.log > facts || true
+          sed 's/^/FACT /' facts
+          exit $r
+  keys:
+    strategy:
+      fail-fast: false
+      matrix: { side: [after, before] }
+    name: keys ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    steps:
+      - run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - if: matrix.side == 'faulty'
+        run: git fetch -q --depth 1 origin f7f1f32b4a650c2fd1ffd43f2419af8bf1174fcc && git checkout f7f1f32b4a650c2fd1ffd43f2419af8bf1174fcc -- packages/PlatformServices/Sources
+      - name: Build
+        shell: bash
+        run: |
+          swift build --build-tests --package-path submodules/BuildConfig > build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|Build complete|PlatformServices/Platform(FileLock|Files|OpenFile|RegularFiles).swift.*warning:" build.log | sort -u > facts || true
+          sed 's/^/FACT /' facts
+          [ $r = 0 ] || tail -40 build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          mkdir -p /tmp/plain; chown -R 1001 . /tmp/plain; rm -f /tmp/*.lock
+          HOME=/tmp/plain setpriv --reuid=1001 --regid=1001 --clear-groups swift test --skip-build --package-path submodules/BuildConfig > test.log 2>&1 && r=0 || r=$?
+          grep -E "error:|atal|Executed|ReadOnly" test.log > facts || true
+          sed 's/^/FACT /' facts
+          exit $r
+  windows:
+    strategy:
+      fail-fast: false
+      matrix: { side: [after] }
+    name: windows ${{ matrix.side }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    env:
+      X: -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Build
+        run: |
+          swift build --build-tests --package-path packages/PlatformServices $env:X.Split(' ') *> build.log
+          $r = $LASTEXITCODE
+          Select-String -Path build.log -Pattern 'error:|undefined symbol|Build complete' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique
+          if ($r) { Get-Content build.log -Tail 40 }
+          exit $r
+      - name: Test
+        run: |
+          swift test --skip-build --package-path packages/PlatformServices $env:X.Split(' ') *> test.log
+          $r = $LASTEXITCODE
+          Select-String -Path test.log -Pattern 'error:|Fatal|crashed|Executed|FileLockTests' | ForEach-Object { 'FACT ' + $_.Line }
+          exit $r
+  windows-keys:
+    strategy:
+      fail-fast: false
+      matrix: { side: [after] }
+    name: windows-keys ${{ matrix.side }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    env:
+      X: -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - name: Build
+        run: |
+          swift build --build-tests --package-path submodules/BuildConfig $env:X.Split(' ') *> build.log
+          $r = $LASTEXITCODE
+          Select-String -Path build.log -Pattern 'error:|undefined symbol|Build complete' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique
+          if ($r) { Get-Content build.log -Tail 40 }
+          exit $r
+      - name: Test
+        run: |
+          swift test --skip-build --package-path submodules/BuildConfig $env:X.Split(' ') *> test.log
+          $r = $LASTEXITCODE
+          Select-String -Path test.log -Pattern 'error:|Fatal|crashed|Executed|FileLockTests' | ForEach-Object { 'FACT ' + $_.Line }
+          exit $r
+  mac:
+    strategy:
+      fail-fast: false
+      matrix: { side: [macos-15, macos-26] }
+    name: mac ${{ matrix.side }}
+    runs-on: ${{ matrix.side }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - run: |
+          x=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); sudo xcode-select -s "$x"; swift --version
+      - name: Build
+        shell: bash
+        run: |
+          swift build --build-tests --package-path packages/PlatformServices > build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|Build complete|PlatformServices/Platform(FileLock|Files|OpenFile|RegularFiles).swift.*warning:" build.log | sort -u > facts || true
+          sed 's/^/FACT /' facts
+          [ $r = 0 ] || tail -40 build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          swift test --skip-build --package-path packages/PlatformServices > test.log 2>&1 && r=0 || r=$?
+          grep -E "error:|atal|Executed|FileLockTests" test.log > facts || true
+          sed 's/^/FACT /' facts
+          exit $r
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    steps:
+      - run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - shell: bash
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 > /dev/null
+          S=packages/PlatformServices/Sources
+          for v in after before; do
+            if [ $v = before ]; then git checkout HEAD~2 -- $S; else git checkout HEAD -- $S; fi
+            swift build -c release --package-path bench 2>&1 | grep -E 'error|Compl' | sort -u
+            cp $(swift build -c release --package-path bench --show-bin-path)/Bench $v
+          done
+          sha256sum after before
+          python3 bench/run.py before after
+  windows-speed:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    env:
+      X: -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - run: |
+          $S = 'packages/PlatformServices/Sources'
+          foreach ($v in 'after', 'before') {
+            if ($v -eq 'before') { git checkout HEAD~2 -- $S } else { git checkout HEAD -- $S }
+            swift build -c release --package-path bench $env:X.Split(' ') | Select-String -Pattern 'error|Compl' | Select-Object -Unique
+            Copy-Item "$(swift build -c release --package-path bench --show-bin-path)/Bench.exe" "$v.exe"
+          }
+          Get-FileHash after.exe, before.exe
+          python bench/run.py before.exe after.exe
+          exit $LASTEXITCODE
