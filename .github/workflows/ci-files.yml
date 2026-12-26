@@ -1,0 +1,66 @@
+name: Files users
+on:
+  push:
+    branches: [ci-files-loop]
+permissions:
+  contents: read
+concurrency:
+  group: files-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PACKAGES: build-essential python3 curl xz-utils zstd clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config xvfb fonts-dejavu-core cmake
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        side: [after, before]
+        package: [TelegramContext]
+    name: ${{ matrix.package }} ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+      volumes: ["/usr/share/dotnet:/h/dotnet", "/usr/local/lib/android:/h/android", "/opt/ghc:/h/ghc"]
+    timeout-minutes: 120
+    steps:
+      - run: rm -rf /h/dotnet/* /h/android/* /h/ghc/* || true
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES > /dev/null
+      - run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory '*'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - name: Sources
+        run: |
+          git submodule update --init --depth 1 -- packages/Loom submodules/tlottie tools/agent-harness
+          rm -rf submodules/telegram-ios
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine
+          python3 -B tools/engine/stage.py $PWD/e
+          rm -rf e/cache/lean-*
+      - name: Build
+        shell: bash
+        run: |
+          export TELEGRAM_ENGINE=$PWD/e LOOM_HOST_LIBRARY=$PWD/packages/Loom/Devkit/gpui/target/release
+          (cd e/native && cargo build --release -q)
+          if [ ${{ matrix.package }} = TelegramHost ]; then (cd packages/Loom/Devkit/gpui && cargo rustc -q --locked --release --lib --crate-type cdylib --features capture); fi
+          swift build --build-tests --package-path packages/${{ matrix.package }} -Xlinker -lfreetype -Xlinker -lfontconfig > build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|undefined|Build complete" build.log | sort -u > facts || true
+          sed 's/^/FACT /' facts
+          [ $r = 0 ] || tail -40 build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          export TELEGRAM_ENGINE=$PWD/e HOME=$(mktemp -d)
+          chown -R 1001 . $HOME; chmod 1777 /tmp; rm -f /tmp/*.lock
+          for n in $(seq 25); do
+            timeout 300 setpriv --reuid=1001 --regid=1001 --clear-groups swift test --skip-build --package-path packages/${{ matrix.package }} -Xlinker -lfreetype -Xlinker -lfontconfig > test.log 2>&1 && r=0 || r=$?
+            echo "FACT round $n exit $r $(grep Executed test.log | tail -1)"
+            [ $r = 0 ] || grep -v sqlcipher test.log | tail -60 | cut -c1-300 | sed "s/^/TAIL $n /"
+          done
