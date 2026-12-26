@@ -1,0 +1,7 @@
+Error: target STRING not available
+
+The system keyring can't keep the key of the databases, so /home/runner/work/telegram-macos/telegram-macos/r2 holds it unprotected
+2026-12-26 11:45:30.686 Telegram[6569:3649b6c0] OfflineAccountSeed: switched to the offline account
+2026-12-26 11:47:14.904 Telegram[6569:ca8993c0] emoji panel churn/s: layers created=1 reused=0 players created=1 destroyed=1
+
+alive
