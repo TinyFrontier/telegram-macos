@@ -1,0 +1,131 @@
+name: Host build
+on:
+  push:
+    branches: [ci-app-build]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ci-app-build
+  cancel-in-progress: true
+jobs:
+  linux:
+    name: linux ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { kind: [quick, clean] }
+    container:
+      image: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+      volumes: ["/usr/share/dotnet:/h/dotnet", "/usr/local/lib/android:/h/android", "/opt/ghc:/h/ghc"]
+    timeout-minutes: 200
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: rm -rf /h/dotnet/* /h/android/* /h/ghc/* || true; df -h .
+      - run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config gcc g++ zstd xz-utils libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev > /dev/null
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal > /dev/null 2>&1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory '*'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: Sources
+        run: |
+          set -e
+          git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr
+          rm -rf submodules/telegram-ios
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          python3 -B tools/engine/stage.py $PWD/e
+      - name: Build
+        run: |
+          set -o pipefail
+          A=
+          if [ ${{ matrix.kind }} = quick ]; then
+            python3 -B ci/quick.py; L=core-xprojects/calls/build/x64/lib; mkdir -p $L; A=--unchecked
+            clang -shared -fPIC -o $L/libcall_engine.so engine.c; clang -shared -fPIC -o $L/libcall_media.so media.c
+          fi
+          (while sleep 120; do date; tail -c 200 build.log; done) & W=$!
+          python3 -B packages/TelegramHost/build.py --engine $PWD/e $A > build.log 2>&1 && r=0 || r=$?
+          kill $W
+          grep -E "error:|error\[|Complete|undefined" build.log | sort -u | head -60 | sed 's/^/FACT /' || true
+          [ $r = 0 ] || tail -60 build.log
+          df -h .; exit $r
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "log-linux-${{ matrix.kind }}", path: build.log }
+      - name: Pack
+        run: |
+          B=$(cd packages/TelegramHost/.build/debug && pwd -P)
+          cp packages/Loom/Devkit/gpui/target/release/*.so core-xprojects/calls/build/x64/lib/*.so $B/ 2>/dev/null || true
+          cd $B && ls | grep -v -E '\.(swiftmodule|a|product|build)$|^Modules$|^index$|^helpers' > /tmp/list
+          tar -h --zstd -cf $GITHUB_WORKSPACE/host.tar.zst -T /tmp/list
+          ls -lh $GITHUB_WORKSPACE/host.tar.zst; head -80 /tmp/list
+      - uses: actions/upload-artifact@v4
+        with: { name: "linux-${{ matrix.kind }}", path: host.tar.zst, compression-level: 0, retention-days: 7 }
+  windows:
+    name: windows ${{ matrix.kind }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix: { kind: [quick, clean] }
+    timeout-minutes: 300
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          choco install -y --no-progress nasm make | Select-Object -Last 2
+          pip install -q meson
+          Get-Command ccache -All -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Force $_.Source }
+          "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - name: Sources
+        run: |
+          git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path submodules/telegram-ios) { Remove-Item -Recurse -Force submodules/telegram-ios }
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          python -B tools/engine/stage.py "$PWD/e".Replace('\', '/')
+          exit $LASTEXITCODE
+      - name: Build
+        run: |
+          $A = @()
+          if ('${{ matrix.kind }}' -eq 'quick') {
+            python -B ci/quick.py; $L = 'core-xprojects/calls/build/x64/lib'; New-Item -ItemType Directory -Force $L | Out-Null; $A = @('--unchecked')
+            clang -shared engine.c -o "$L/call_engine.dll" "-Wl,/implib:$L/call_engine.lib"
+            clang -shared media.c -o "$L/call_media.dll" "-Wl,/implib:$L/call_media.lib"
+          }
+          python -B packages/TelegramHost/build.py --engine "$PWD/e" @A *> build.log
+          $r = $LASTEXITCODE
+          Select-String -Path build.log -CaseSensitive -Pattern 'error:|Assertion|Stack dump|undefined symbol|Build complete' | ForEach-Object { 'FACT ' + $_.Line } | Select-Object -Unique -First 80
+          Get-Content build.log -Tail 40
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free
+          exit $r
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "log-windows-${{ matrix.kind }}", path: "build.log\ncore-xprojects/calls/build/x64/build/*.log" }
+      - name: Pack
+        run: |
+          $exe = Get-Item (Get-Content build.log | Where-Object { $_ -match 'Telegram\.exe$' } | Select-Object -Last 1).Trim()
+          $P = "$env:GITHUB_WORKSPACE\pack"
+          New-Item -ItemType Directory $P | Out-Null
+          Get-ChildItem $exe.Directory | Where-Object { $_.Name -notmatch '\.(build|product|swiftmodule|lib|exp|a|pdb|ilk|xctest)$|^(Modules|ModuleCache|index|include)$' -and $_.Name -notmatch '^description|\.yaml$' } | Copy-Item -Recurse -Destination $P
+          Copy-Item "$(Split-Path (where.exe swiftCore.dll | Select-Object -First 1))\*.dll" $P
+          Get-ChildItem $P | Select-Object -First 80 Name, Length
+          tar --zstd -cf host.tar.zst -C $P .
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with: { name: "windows-${{ matrix.kind }}", path: host.tar.zst, compression-level: 0, retention-days: 7 }
