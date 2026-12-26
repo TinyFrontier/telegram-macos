@@ -435,14 +435,11 @@ public final class ChatListSession<Context: AccountContextProtocol>: PeerListSes
                 context.openChat(chatLocation, action: .files(list: [path], behavior: .automatic))
             })
         } else {
-            let list = files.filter { path in
-                if let size = fileSize(path) {
-                    return AppActions.perform(.featureFileSizeLimitExceed, context, size) ?? true
-                }
-                return false
-            }
+            let (list, tooLarge) = AppActions.sendable(files, path: { $0 }, in: context)
             if !list.isEmpty {
                 context.openChat(chatLocation, action: .files(list: list, behavior: .automatic))
+            } else if tooLarge != nil {
+                AppActions.perform(.featureShowFileLimit, context, nil)
             }
         }
     }

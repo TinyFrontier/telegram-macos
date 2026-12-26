@@ -2351,13 +2351,7 @@ public enum StoryViewerLoomLibrary {
                     journey?.fail(.emptySelection)
                     return
                 }
-                var rejectedSize: Int64?
-                let accepted = result.filter { path in
-                    guard let size = fileSize(path) else { return false }
-                    let allowed = AppActions.perform(.featureFileSizeLimitExceed, context, size) ?? true
-                    if !allowed { rejectedSize = size }
-                    return allowed
-                }
+                let (accepted, rejectedSize) = AppActions.sendable(result, path: { $0 }, in: context)
                 if accepted.isEmpty {
                     journey?.fail(rejectedSize == nil ? .fileUnavailable : .sizeLimit)
                     AppActions.perform(.featureShowFileLimit, context, rejectedSize)

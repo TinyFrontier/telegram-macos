@@ -38,16 +38,8 @@ extension ChatController {
         }
 
         if !files.isEmpty {
-            var selectionBlocker: AnalyticsMediaJourney.Spec.LastBlocker?
-            let list = files.filter { path -> Bool in
-                if let size = fileSize(path) {
-                    let exceed = AppActions.perform(.featureFileSizeLimitExceed, context, size) ?? true
-                    if !exceed { selectionBlocker = .sizeLimit }
-                    return exceed
-                }
-                if selectionBlocker == nil { selectionBlocker = .fileUnavailable }
-                return false
-            }
+            let (list, tooLarge) = AppActions.sendable(files, path: { $0 }, in: context)
+            let selectionBlocker: AnalyticsMediaJourney.Spec.LastBlocker? = tooLarge != nil ? .sizeLimit : list.count < files.count ? .fileUnavailable : nil
 
             if list.count == 1, let editState = chatInteraction.presentation.interfaceState.editState, editState.canEditMedia {
                 return ["edit": editMediaItem(editState.message.id) { controller, _ in
@@ -56,7 +48,15 @@ extension ChatController {
                 }]
             }
 
-            guard !list.isEmpty else { return [:] }
+            if list.isEmpty {
+                guard tooLarge != nil else { return [:] }
+                return [chatInteraction.presentation.interfaceState.editState?.canEditMedia == true ? "edit" : "file": { [weak self] _ in
+                    guard let self, dropAction.takeIfCurrent() else { return }
+                    Platform.current.application.activate(ignoringOtherApps: true)
+                    guard self.acceptsDrop(ofAny: files.flatMap(possibleSendingRights), journey: nil) else { return }
+                    AppActions.perform(.featureShowFileLimit, self.context, nil)
+                }]
+            }
             let fileKind = list.count == 1 && list[0].isDirectory ? "folder" : "file"
             var actions: [String: (PlatformPasteboard) -> Void] = [:]
             if list.contains(where: { FeatureFilePanelsHooks.mediaExts.contains($0.nsstring.pathExtension.lowercased()) }) {

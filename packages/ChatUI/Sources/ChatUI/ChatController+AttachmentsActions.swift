@@ -126,14 +126,8 @@ extension ChatController {
                 journey?.fail(.emptySelection)
                 return
             }
-            var rejectedForSize = false
-            let paths = result.filter { path in
-                guard let size = fileSize(path) else { return false }
-                let accepted = AppActions.perform(.featureFileSizeLimitExceed, context, size) ?? true
-                rejectedForSize = rejectedForSize || !accepted
-                return accepted
-            }
-            let blocker: AnalyticsMediaJourney.Spec.LastBlocker = rejectedForSize ? .sizeLimit : .fileUnavailable
+            let (paths, tooLarge) = AppActions.sendable(result, path: { $0 }, in: context)
+            let blocker: AnalyticsMediaJourney.Spec.LastBlocker = tooLarge != nil ? .sizeLimit : .fileUnavailable
             if paths.isEmpty {
                 journey?.fail(blocker)
                 AppActions.perform(.featureShowFileLimit, context, nil)

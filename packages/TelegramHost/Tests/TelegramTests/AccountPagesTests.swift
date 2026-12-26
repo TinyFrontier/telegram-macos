@@ -279,6 +279,29 @@ final class AccountPagesTests: AccountPageTestCase {
         XCTAssertTrue(Self.wait { list.filterValue.filter == Self.lab })
     }
 
+    func testAFileOverTheLimitSaysSoWhenItIsDroppedOnTheOpenChatOrOnARow() throws {
+        let context = try context, film = Self.folder.appendingPathComponent("film.bin"), window = Self.start.window
+        try Data().write(to: film)
+        try FileHandle(forWritingTo: film).truncate(atOffset: UInt64(context.limit(.uploadBytes)) + 1)
+        XCTAssertTrue(Self.start.open("chat.screen", state: ["peerId": .int(Int(Self.alice.toInt64()))]))
+        let chat = try opened("chat.screen"), files = Value.list([.string(film.path)])
+        XCTAssertTrue(Self.wait {
+            chat.onEvent?("dropEntered", [files, .bool(false)])
+            return chat.loomView?.runtime.value(of: "dropCards") == .list(["file"])
+        })
+        XCTAssertFalse(LoomModals.has(in: window))
+        chat.onEvent?("dropped", ["file", "dropped"])
+        XCTAssertTrue(Self.wait { LoomModals.has(in: window) })
+        LoomModals.closeAll(in: window)
+        XCTAssertTrue(Self.wait { !LoomModals.has(in: window) })
+
+        let rows = try XCTUnwrap(MainShellCore<StartContext>.owner(of: context.bindings.mainController())?.chatList.loomRows)
+        let row = "cp" + text(Self.bob) + "."
+        XCTAssertTrue(Self.wait { rows.entries.keys.contains { $0.hasPrefix(row) } })
+        rows.onDrop?(try XCTUnwrap(rows.entries.keys.first { $0.hasPrefix(row) }), [film.path], "dropped")
+        XCTAssertTrue(Self.wait { LoomModals.has(in: window) })
+    }
+
     func testThePageOfAFolderLinkKnowsWhichChatsCanBeShared() throws {
         let new = link("new"), updated: (ExportedChatFolderLink, ExportedChatFolderLink?) -> Void = { _, _ in }
         let page = try page("folder.sharelink", native: ["filter": Self.lab, "link": link("one"), "updated": updated])
