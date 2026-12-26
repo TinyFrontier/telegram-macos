@@ -1,0 +1,18 @@
+ 0x000000000000001d (RUNPATH)            Library runpath: [/usr/lib/swift/linux:$ORIGIN]
+
+
+List of available languages in "/usr/share/tesseract-ocr/5/tessdata/" (2):
+eng
+osd
+
+['document.pdf', 'sticker.tgs', 'animation.mp4', 'video.mp4', 'photo.png', 'audio.m4a', 'photo.jpg'] [] ['LiveCaptionsService', 'MediaDecodeStandbyService', 'LottieRenderService', 'DocumentService', 'MediaDecodeService', 'CallAudioService', 'DocumentFastService', 'LoomAssetService', 'CallVideoService', 'ImageDecodeService', 'ModelPreviewService', 'CallPartsService', 'LinuxServices.o', 'DocumentRecognitionService', 'CodeHighlightService', 'PlatformServices.o', 'LoomCompileService']
+started, code None
+runner      6656    6569  0 11:45 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/LottieRenderService
+runner      6664    6569 29 11:45 ?        00:00:05 /home/runner/work/telegram-macos/telegram-macos/app/LoomCompileService
+runner      6808    6569  0 11:45 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/ImageDecodeService
+runner      6817    6569  0 11:45 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/DocumentService
+runner      6818    6569  0 11:45 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/DocumentFastService
+runner      6858    6569  1 11:45 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/MediaDecodeService
+runner      6868    6569  0 11:45 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/MediaDecodeStandbyService
+
+alive
