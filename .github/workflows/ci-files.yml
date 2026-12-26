@@ -1,0 +1,53 @@
+name: Files
+on:
+  push:
+    branches: [ci-files-reserve]
+permissions:
+  contents: read
+concurrency:
+  group: files-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    steps:
+      - run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - shell: bash
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 > /dev/null
+          S=packages/PlatformServices/Sources
+          for v in full piece none before; do
+            if [ $v = before ]; then git checkout HEAD~2 -- $S; else git checkout HEAD -- $S; python3 bench/variant.py $v; fi
+            swift build -c release --package-path bench 2>&1 | grep -E 'error|Compl' | sort -u
+            cp $(swift build -c release --package-path bench --show-bin-path)/Bench $v
+          done
+          sha256sum full piece none before
+          python3 bench/run.py before full piece none
+  windows-speed:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults: { run: { shell: pwsh } }
+    env:
+      X: -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+      - run: |
+          $S = 'packages/PlatformServices/Sources'
+          foreach ($v in 'full', 'piece', 'none', 'before') {
+            if ($v -eq 'before') { git checkout HEAD~2 -- $S } else { git checkout HEAD -- $S; python bench/variant.py $v }
+            swift build -c release --package-path bench $env:X.Split(' ') | Select-String -Pattern 'error|Compl' | Select-Object -Unique
+            Copy-Item "$(swift build -c release --package-path bench --show-bin-path)/Bench.exe" "$v.exe"
+          }
+          Get-FileHash full.exe, piece.exe, none.exe, before.exe
+          python bench/run.py before.exe full.exe piece.exe none.exe
+          exit $LASTEXITCODE
