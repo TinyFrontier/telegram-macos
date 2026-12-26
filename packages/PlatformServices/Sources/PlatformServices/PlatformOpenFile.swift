@@ -10,9 +10,9 @@ import Musl
 #endif
 
 public extension PlatformRegularFiles {
-    func openFile(_ path: String) throws -> PlatformOpenFile { try PlatformOpenFile(path, folder: false) }
+    func openFile(_ path: String) throws -> PlatformOpenFile { try PlatformOpenFile.require(path, folder: false) }
 
-    func openFolder(_ path: String) throws -> PlatformOpenFile { try PlatformOpenFile(path, folder: true) }
+    func openFolder(_ path: String) throws -> PlatformOpenFile { try PlatformOpenFile.require(path, folder: true) }
 }
 
 public final class PlatformOpenFile {
@@ -22,14 +22,23 @@ public final class PlatformOpenFile {
     public let size: Int
     public let links: Int
 
+    private var position: Int64 = 0
+
     public func read(upTo count: Int) throws -> Data {
-        var data = Data(capacity: min(count, size))
-        while data.count < count {
-            let chunk = try readChunk(upTo: min(1 << 20, count - data.count))
-            if chunk.isEmpty { break }
-            data.append(chunk)
+        guard let bytes: Data = read(at: position, count: count) else { throw CocoaError(.fileReadUnknown) }
+        position += Int64(bytes.count)
+        return bytes
+    }
+
+    func read<Bytes: RangeReplaceableCollection>(at offset: Int64, count: Int) -> Bytes? where Bytes.Element == UInt8 {
+        var bytes = Bytes(), chunk = [UInt8](repeating: 0, count: min(count, 1 << 20))
+        bytes.reserveCapacity(min(count, max(0, size - Int(offset)) + 1))
+        while bytes.count < count {
+            guard let length = PlatformRegularFiles().readChunk(handle, at: offset + Int64(bytes.count), count: min(chunk.count, count - bytes.count), into: &chunk) else { return nil }
+            if length == 0 { break }
+            bytes.append(contentsOf: chunk[..<length])
         }
-        return data
+        return bytes
     }
 
     #if os(Windows)
@@ -37,21 +46,27 @@ public final class PlatformOpenFile {
     private let volume: DWORD
     private let identifier: UInt64
 
-    fileprivate convenience init(_ path: String, folder: Bool) throws {
+    fileprivate static func require(_ path: String, folder: Bool) throws -> PlatformOpenFile {
         let name = path.split { $0 == "/" || $0 == "\\" }.last ?? ""
         guard !path.utf8.contains(0), name.count <= 2 || !name.contains(":") else { throw POSIXError(.ENOENT) }
-        try self.init(nativePath(path))
-        guard kind == .folder || !folder else { throw POSIXError(.ENOTDIR) }
-    }
-
-    private init(_ path: [WCHAR]) throws {
-        guard let file = PlatformRegularFiles.openForReading(path) else {
-            switch Int32(bitPattern: GetLastError()) {
+        let native = nativePath(path)
+        let (opened, error) = withExtendedLifetime(native) { (PlatformRegularFiles.openForReading(native), GetLastError()) }
+        guard let file = opened.map({ PlatformOpenFile($0) }) else {
+            switch Int32(bitPattern: error) {
             case ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND: throw POSIXError(.ENOENT)
             case ERROR_ACCESS_DENIED: throw POSIXError(.EACCES)
             default: throw POSIXError(.EIO)
             }
         }
+        guard file.kind == .folder || !folder else { throw POSIXError(.ENOTDIR) }
+        return file
+    }
+
+    static func find(_ path: String, followLinks: Bool = false) -> PlatformOpenFile? {
+        PlatformRegularFiles.openForReading(nativePath(path), followLinks: followLinks).map { PlatformOpenFile($0) }
+    }
+
+    init(_ file: (handle: HANDLE, info: BY_HANDLE_FILE_INFORMATION?)) {
         let info = file.info ?? BY_HANDLE_FILE_INFORMATION()
         handle = file.handle
         kind = file.info == nil ? .other : info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0 ? .folder : .file
@@ -63,11 +78,8 @@ public final class PlatformOpenFile {
 
     deinit { CloseHandle(handle) }
 
-    private func readChunk(upTo limit: Int) throws -> Data {
-        var bytes = [UInt8](repeating: 0, count: limit)
-        var count: DWORD = 0
-        guard ReadFile(handle, &bytes, DWORD(limit), &count, nil) else { throw CocoaError(.fileReadUnknown) }
-        return Data(bytes.prefix(Int(count)))
+    func member(_ name: String, of path: String) -> PlatformOpenFile? {
+        Self.find((path as NSString).appendingPathComponent(name))
     }
 
     public func forEachMember(_ body: (_ name: String?, _ open: () -> PlatformOpenFile?) throws -> Void) rethrows -> Bool {
@@ -90,7 +102,7 @@ public final class PlatformOpenFile {
                 if name != [0x2e], name != [0x2e, 0x2e] {
                     let text = String(decoding: name, as: UTF16.self)
                     try body(Array(text.utf16) == name ? text : nil) {
-                        guard let member = try? PlatformOpenFile(folder + name + [0]), member.volume == volume, member.identifier == identifier else { return nil }
+                        guard let member = PlatformRegularFiles.openForReading(folder + name + [0]).map({ PlatformOpenFile($0) }), member.volume == volume, member.identifier == identifier else { return nil }
                         return member
                     }
                 }
@@ -101,17 +113,21 @@ public final class PlatformOpenFile {
         return GetLastError() == DWORD(ERROR_NO_MORE_FILES)
     }
     #else
-    private let descriptor: Int32
+    private let handle: Int32
 
-    fileprivate convenience init(_ path: String, folder: Bool) throws {
+    fileprivate static func require(_ path: String, folder: Bool) throws -> PlatformOpenFile {
         guard !path.utf8.contains(0) else { throw POSIXError(.ENOENT) }
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (folder ? O_DIRECTORY : O_NONBLOCK))
-        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        self.init(descriptor)
+        guard let file = find(path, folder: folder) else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return file
+    }
+
+    static func find(_ path: String, followLinks: Bool = false, folder: Bool = false) -> PlatformOpenFile? {
+        let descriptor = open(path, O_RDONLY | O_CLOEXEC | (followLinks ? 0 : O_NOFOLLOW) | (folder ? O_DIRECTORY : O_NONBLOCK))
+        return descriptor >= 0 ? PlatformOpenFile(descriptor) : nil
     }
 
     private init(_ descriptor: Int32) {
-        self.descriptor = descriptor
+        handle = descriptor
         var info = stat()
         let type = fstat(descriptor, &info) == 0 ? info.st_mode & mode_t(S_IFMT) : 0
         kind = type == mode_t(S_IFREG) ? .file : type == mode_t(S_IFDIR) ? .folder : .other
@@ -119,16 +135,15 @@ public final class PlatformOpenFile {
         links = Int(info.st_nlink)
     }
 
-    deinit { close(descriptor) }
+    deinit { close(handle) }
 
-    private func readChunk(upTo limit: Int) throws -> Data {
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-        if #available(macOS 10.15.4, *) { return try file.read(upToCount: limit) ?? Data() }
-        return file.readData(ofLength: limit)
+    func member(_ name: String, of path: String) -> PlatformOpenFile? {
+        let descriptor = openat(handle, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        return descriptor >= 0 ? PlatformOpenFile(descriptor) : nil
     }
 
     public func forEachMember(_ body: (_ name: String?, _ open: () -> PlatformOpenFile?) throws -> Void) rethrows -> Bool {
-        let duplicate = dup(descriptor)
+        let duplicate = dup(handle)
         guard duplicate >= 0 else { return false }
         guard let directory = fdopendir(duplicate) else {
             close(duplicate)
@@ -141,11 +156,7 @@ public final class PlatformOpenFile {
             guard let entry = readdir(directory) else { return errno == 0 }
             let name = Self.name(of: &entry.pointee)
             if name == "." || name == ".." { continue }
-            try body(name) {
-                guard let name else { return nil }
-                let member = openat(descriptor, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                return member >= 0 ? PlatformOpenFile(member) : nil
-            }
+            try body(name) { name.flatMap { member($0, of: "") } }
         }
     }
 

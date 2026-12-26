@@ -32,6 +32,8 @@ public enum PlatformFiles {
         kind(url) != .missing
     }
 
+    public static func makeDirectory(_ url: URL) -> Bool { PlatformRegularFiles().createPrivateDirectory(url.path) }
+
     public static func entries(_ directory: URL) -> [String]? {
         try? FileManager.default.contentsOfDirectory(atPath: directory.path)
     }
@@ -56,6 +58,17 @@ public enum PlatformFiles {
         _ = synchronize(directory)
         return true
     }
+
+    public static func withExclusiveLock<R>(at url: URL, _ body: () throws -> R) throws -> R {
+        guard let lock = try PlatformFileLock.take(openLock(url), waits: true) else { throw LockFailure.unavailable }
+        return try withExtendedLifetime(lock, body)
+    }
+
+    public static func contents(_ url: URL, maximumLength: Int = maximumLength) -> [UInt8]? {
+        guard let file = openFile(url), file.kind == .file, file.size <= maximumLength, file.size < .max,
+              let bytes: [UInt8] = file.read(at: 0, count: file.size + 1), bytes.count == file.size else { return nil }
+        return bytes
+    }
 }
 
 #if os(Windows)
@@ -64,7 +77,7 @@ extension PlatformFiles {
     private static let retryDelay: TimeInterval = 0.05
     private static let shared = DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 
-    private static func open(_ path: [UInt16], access: DWORD, sharing: DWORD, disposition: Int32) -> HANDLE? {
+    static func open(_ path: [UInt16], access: DWORD, sharing: DWORD, disposition: Int32) -> HANDLE? {
         let handle = CreateFileW(path, access, sharing, nil, DWORD(disposition), DWORD(FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT), nil)
         return handle == INVALID_HANDLE_VALUE ? nil : handle
     }
@@ -110,20 +123,10 @@ extension PlatformFiles {
         return exists(url) ? url.path : nil
     }
 
-    public static func contents(_ url: URL, maximumLength: Int = maximumLength) -> [UInt8]? {
-        guard kind(url) == .file else { return nil }
+    private static func openFile(_ url: URL) -> PlatformOpenFile? {
         let path = nativePath(url.path)
-        guard let handle = retrying({ open(path, access: GENERIC_READ, sharing: shared, disposition: OPEN_EXISTING) }, whenDenied: true) else { return nil }
-        defer { CloseHandle(handle) }
-        var bytes = [UInt8]()
-        var buffer = [UInt8](repeating: 0, count: min(maximumLength, 1 << 16) + 1)
-        while true {
-            var count: DWORD = 0
-            guard ReadFile(handle, &buffer, DWORD(buffer.count), &count, nil) else { return nil }
-            guard count > 0 else { return bytes }
-            bytes += buffer[..<Int(count)]
-            guard bytes.count <= maximumLength else { return nil }
-        }
+        guard kind(url) == .file, let file = retrying({ PlatformRegularFiles.open(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) }, whenDenied: true) else { return nil }
+        return PlatformOpenFile(file)
     }
 
     public static func create(_ url: URL, with bytes: [UInt8]) -> Bool {
@@ -166,10 +169,6 @@ extension PlatformFiles {
         _ = RemoveDirectoryW(nativePath(url.path))
     }
 
-    public static func makeDirectory(_ url: URL) -> Bool {
-        CreateDirectoryW(nativePath(url.path), nil)
-    }
-
     public static func replace(_ file: URL, withDirectoryKeepingItAt kept: URL) -> Bool {
         guard move(file, over: kept) else { return false }
         guard makeDirectory(file) else {
@@ -183,19 +182,18 @@ extension PlatformFiles {
         kind(directory) == .directory
     }
 
-    public static func withExclusiveLock<R>(at url: URL, _ body: () throws -> R) throws -> R {
+    private static func openLock(_ url: URL) throws -> HANDLE {
         let path = nativePath(url.path)
         guard let handle = retrying({ open(path, access: GENERIC_READ | DWORD(GENERIC_WRITE), sharing: shared, disposition: OPEN_ALWAYS) }) else {
             let error = Int32(bitPattern: GetLastError())
             let refused = error == ERROR_ACCESS_DENIED || error == ERROR_WRITE_PROTECT
             throw refused && kind(url) != .directory ? LockFailure.readOnly : LockFailure.unavailable
         }
-        defer { CloseHandle(handle) }
-        guard kind(url) == .file else { throw LockFailure.unavailable }
-        var range = OVERLAPPED()
-        guard LockFileEx(handle, DWORD(LOCKFILE_EXCLUSIVE_LOCK), 0, 1, 0, &range) else { throw LockFailure.unavailable }
-        defer { UnlockFileEx(handle, 0, 1, 0, &range) }
-        return try body()
+        guard kind(url) == .file else {
+            CloseHandle(handle)
+            throw LockFailure.unavailable
+        }
+        return handle
     }
 }
 #else
@@ -236,24 +234,7 @@ extension PlatformFiles {
         return String(cString: resolved)
     }
 
-    public static func contents(_ url: URL, maximumLength: Int = maximumLength) -> [UInt8]? {
-        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
-        var attributes = stat()
-        guard fstat(descriptor, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG, (0 ... maximumLength).contains(Int(attributes.st_size)) else { return nil }
-        let length = Int(attributes.st_size)
-        var bytes = [UInt8]()
-        var buffer = [UInt8](repeating: 0, count: length + 1)
-        while true {
-            let count = read(descriptor, &buffer, buffer.count)
-            if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { return nil }
-            guard count > 0 else { return bytes.count == length ? bytes : nil }
-            bytes += buffer[..<count]
-            guard bytes.count <= length else { return nil }
-        }
-    }
+    private static func openFile(_ url: URL) -> PlatformOpenFile? { PlatformOpenFile.find(url.path) }
 
     public static func create(_ url: URL, with bytes: [UInt8]) -> Bool {
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -305,10 +286,6 @@ extension PlatformFiles {
 
     public static func removeDirectory(_ url: URL) {
         rmdir(url.path)
-    }
-
-    public static func makeDirectory(_ url: URL) -> Bool {
-        mkdir(url.path, 0o700) == 0
     }
 
     public static func replace(_ file: URL, withDirectoryKeepingItAt kept: URL) -> Bool {
@@ -370,15 +347,10 @@ extension PlatformFiles {
         }
     }
 
-    public static func withExclusiveLock<R>(at url: URL, _ body: () throws -> R) throws -> R {
+    private static func openLock(_ url: URL) throws -> Int32 {
         let descriptor = open(url.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw errno == EACCES || errno == EROFS ? LockFailure.readOnly : LockFailure.unavailable }
-        defer { close(descriptor) }
-        while flock(descriptor, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw LockFailure.unavailable }
-        }
-        defer { _ = flock(descriptor, LOCK_UN) }
-        return try body()
+        return descriptor
     }
 }
 #endif
