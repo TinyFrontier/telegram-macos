@@ -1,0 +1,29 @@
+name: Files
+on:
+  push:
+    branches: [ci-files-speed]
+permissions:
+  contents: read
+concurrency:
+  group: files-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    steps:
+      - run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - shell: bash
+        run: |
+          apt-get update -qq && apt-get install -y -qq python3 > /dev/null
+          S=packages/PlatformServices/Sources
+          for v in after before; do
+            if [ $v = before ]; then git checkout HEAD~2 -- $S; else git checkout HEAD -- $S; fi
+            swift build -c release --package-path bench 2>&1 | tail -3
+            cp $(swift build -c release --package-path bench --show-bin-path)/Bench $v
+          done
+          sha256sum after before
+          python3 bench/run.py before after
