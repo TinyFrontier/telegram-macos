@@ -1,0 +1,12 @@
+Point(x=480, y=730)
+x:480 y:730 screen:0 window:2097526
+x:420 y:395 screen:0 window:2097526
+Telegram
+/bin/sh: 1: xinput: not found
+
+The system keyring can't keep the key of the databases, so /home/runner/work/telegram-macos/telegram-macos/root holds it unprotected
+2026-12-26 10:44:20.096 Telegram[5302:dbffb6c0] OfflineAccountSeed: switched to the offline account
+widget.emptychat
+settings.root is bound to SettingsUI.SettingsRootHost, which is not a LoomBoundLibrary
+
+alive
