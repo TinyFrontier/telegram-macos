@@ -1,0 +1,5 @@
+/home/runner/work/telegram-macos/telegram-macos/app:/home/runner/work/telegram-macos/telegram-macos/rt/linux
+rt:
+ls: cannot access 'rt/linux': No such file or directory
+
+EXIT CODE 127
