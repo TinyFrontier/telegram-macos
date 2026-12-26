@@ -1,0 +1,6 @@
+['rt/libexec/linux/swift-backtrace', 'rt/libexec/linux/swift-backtrace-static']
+started, code None
+done 1249 actions 0 exits
+The system keyring can't keep the key of the databases, so /home/runner/work/telegram-macos/telegram-macos/m2 holds it unprotected
+2026-12-26 11:54:08.906 Telegram[5071:fadf66c0] OfflineAccountSeed: switched to the offline account
+alive
