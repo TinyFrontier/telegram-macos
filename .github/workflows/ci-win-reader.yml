@@ -1,0 +1,47 @@
+name: Recognition helper
+on:
+  push:
+    branches: [ci-win-reader]
+permissions:
+  contents: read
+jobs:
+  helper:
+    name: ${{ matrix.kind }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix: { kind: [helper, tests] }
+    timeout-minutes: 90
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - run: git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox submodules/tlottie
+      - if: matrix.kind == 'helper'
+        run: |
+          cd packages/DocumentXPC
+          swift build --product DocumentRecognitionService --configuration release --manifest-cache none -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --scratch-path C:\b
+          if ($LASTEXITCODE) { exit 1 }
+          $B = swift build --configuration release --scratch-path C:\b --show-bin-path
+          New-Item -ItemType Directory C:\o | Out-Null
+          Copy-Item "$B\DocumentRecognitionService.exe" C:\o
+          Get-ChildItem $B | Where-Object { $_.Name -match '\.(bundle|resources)$' } | Copy-Item -Recurse -Destination C:\o
+          Get-ChildItem C:\o
+      - if: matrix.kind == 'helper'
+        uses: actions/upload-artifact@v4
+        with: { name: reader, path: C:\o }
+      - if: matrix.kind == 'tests'
+        run: |
+          Get-WindowsCapability -Online -Name 'Language.OCR*en-US*' | Select-Object Name, State
+          cd packages/DocumentXPC
+          swift test --manifest-cache none -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --scratch-path C:\b --filter 'testTextRecognitionThroughTheHelper|testQRRecognitionThroughTheHelper|[Ss]ubject|testAPage'
