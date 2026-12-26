@@ -1,0 +1,15 @@
+BIG=(1603,182); NOTE=(1699,182)
+def dnd(src, dst, name, wait=2.0):
+    g.moveTo(*src); time.sleep(.2); g.mouseDown(); time.sleep(.15)
+    for k in range(1,6): g.moveTo(src[0]-4*k, src[1]+3*k); time.sleep(.05)
+    g.moveTo(dst[0]+60, dst[1]+10, .5)
+    for k in range(6): g.moveTo(dst[0]+50-10*k, dst[1]+10-2*k); time.sleep(.08)
+    time.sleep(1.0); shot(name+"-over"); g.mouseUp(); time.sleep(wait); shot(name+"-after")
+def step():
+    click(170,355,2.5); shot("chat")
+    dnd(NOTE,(840,300),"small")
+    key("escape"); time.sleep(1); shot("esc")
+    dnd(BIG,(840,300),"big")
+    dnd(BIG,(170,285),"bigrow")
+    sheet("small-over","small-after","esc","big-over","big-after","bigrow-over","bigrow-after","chat",cols=2,width=1000)
+step()
