@@ -1,0 +1,2 @@
+sound for 0.19 s peak 6670 pitch about 998 Hz
+alive
