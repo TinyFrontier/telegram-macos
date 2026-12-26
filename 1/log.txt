@@ -1,0 +1,20 @@
+started, code None
+or: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5208:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5731:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2721:(snd_pcm_open_noupdate) Unknown PCM default
+2026-12-26 11:37:28.116 Telegram[4623:1bfff6c0] OfflineAccountSeed: switched to the offline account
+2026-12-26 11:37:29.296 Telegram[4623:9ee6c0] Loom checkout appearance.chatpreview.shared: no views
+2026-12-26 11:37:30.692 Telegram[4623:9ee6c0] Loom checkout channel.eventlog.message: no views
+2026-12-26 11:37:33.442 Telegram[4623:9ee6c0] Loom checkout chat.header.part.bar: no views
+2026-12-26 11:37:33.539 Telegram[4623:9ee6c0] Loom checkout chat.header.part.common: no views
+2026-12-26 11:37:33.639 Telegram[4623:9ee6c0] Loom checkout chat.header.part.groupcall: no views
+2026-12-26 11:37:33.738 Telegram[4623:9ee6c0] Loom checkout chat.header.part.layout: no views
+2026-12-26 11:37:33.820 Telegram[4623:9ee6c0] Loom checkout chat.header.part.panelcontent: no views
+2026-12-26 11:37:33.936 Telegram[4623:9ee6c0] Loom checkout chat.header.part.paneldata: no views
+2026-12-26 11:37:34.066 Telegram[4623:9ee6c0] Loom checkout chat.header.part.panels: no views
+2026-12-26 11:37:34.156 Telegram[4623:9ee6c0] Loom checkout chat.header.part.search: no views
+2026-12-26 11:37:34.258 Telegram[4623:9ee6c0] Loom checkout chat.header.part.title: no views
+
+alive
