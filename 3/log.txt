@@ -1,0 +1,3 @@
+started, code None
+samples 37499 peak 0 zero crossings/2 per s 0.0
+alive
