@@ -1,0 +1,3 @@
+Error: target STRING not available
+
+alive
