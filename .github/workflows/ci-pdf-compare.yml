@@ -1,0 +1,44 @@
+name: PDF compare
+on:
+  push:
+    branches: [ci-pdf-compare]
+permissions:
+  contents: read
+jobs:
+  helper:
+    name: ${{ matrix.kind }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix: { kind: [compare] }
+    timeout-minutes: 90
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Set-MpPreference -DisableRealtimeMonitoring $true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: OptionsInstallAssertsToolchain=0 OptionsInstallNoAssertsToolchain=1
+      - run: git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox submodules/tlottie
+      - run: |
+          cd packages/DocumentXPC
+          $t = (Get-Content Package.swift -Raw) + "`npackage.targets.append(.executableTarget(name: `"Compare`", dependencies: [`"DocumentIcons`", `"DocumentPDF`", `"DocumentWindowsPDFNative`"]))`n"
+          Set-Content Package.swift $t -NoNewline
+          swift build --product Compare --configuration release --manifest-cache none -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --scratch-path C:\b
+          if ($LASTEXITCODE) { exit 1 }
+          $B = swift build --configuration release --scratch-path C:\b --show-bin-path
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/mozilla/pdf.js C:\p
+          git -C C:\p sparse-checkout set test/pdfs
+          pip install -q pillow
+          $env:PYTHONIOENCODING = "utf-8"
+          python ../../ci/compare.py "$B\Compare.exe" C:\p\test\pdfs ..\WalletUI
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: compare, path: C:\o }
