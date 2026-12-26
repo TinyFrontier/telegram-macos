@@ -1,0 +1,7 @@
+started, code 0
+(1800, 1280)
+The system keyring can't keep the key of the databases, so /home/runner/work/telegram-macos/telegram-macos/root holds it unprotected
+widget.emptychat
+settings.root is bound to SettingsUI.SettingsRootHost, which is not a LoomBoundLibrary
+
+EXIT CODE 0
