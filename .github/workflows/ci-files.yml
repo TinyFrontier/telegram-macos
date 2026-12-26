@@ -1,0 +1,40 @@
+name: Files
+on:
+  push:
+    branches: [ci-files-mac]
+permissions:
+  contents: read
+concurrency:
+  group: files-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix: { side: [macos-15] }
+    name: mac ${{ matrix.side }}
+    runs-on: ${{ matrix.side }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 3 }
+      - if: matrix.side == 'before'
+        run: git checkout HEAD~2 -- packages/PlatformServices/Sources
+      - run: |
+          x=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); sudo xcode-select -s "$x"; swift --version
+      - run: cd packages/PlatformServices/Tests/PlatformServicesTests && ls | grep -E 'swift$' | grep -vE '^Platform(FileLock|OpenFile|RegularFile)Tests' | xargs rm && ls
+      - name: Build
+        shell: bash
+        run: |
+          swift build --build-tests --package-path packages/PlatformServices > build.log 2>&1 && r=0 || r=$?
+          grep -E "error:|Build complete|PlatformServices/Platform(FileLock|Files|OpenFile|RegularFiles).swift.*warning:" build.log | sort -u > facts || true
+          sed 's/^/FACT /' facts
+          [ $r = 0 ] || tail -40 build.log
+          exit $r
+      - name: Test
+        shell: bash
+        run: |
+          swift test --skip-build --filter 'PlatformFileLockTests|PlatformOpenFileTests|PlatformRegularFileTests|SettingsCopyTests|SavedDefaultsTests' --package-path packages/PlatformServices > test.log 2>&1 && r=0 || r=$?
+          grep -E "error:|atal|Executed|FileLockTests" test.log > facts || true
+          sed 's/^/FACT /' facts
+          exit $r
