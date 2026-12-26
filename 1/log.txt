@@ -1,0 +1,15 @@
+Size(width=1440, height=900)
+started, code 127
+Traceback (most recent call last):
+  File "/home/runner/work/telegram-macos/telegram-macos/ci/drive.py", line 57, in <module>
+    try: exec(c.stdout, space)
+         ^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 1, in <module>
+  File "/home/runner/work/telegram-macos/telegram-macos/ci/drive.py", line 18, in shot
+    im = g.screenshot(region=region); im.convert("RGB").save(out / (name + ".jpg"), quality=80)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/.local/lib/python3.12/site-packages/pyscreeze/__init__.py", line 628, in _screenshot_linux
+    raise Exception(
+Exception: To take screenshots, you must install Pillow version 9.2.0 or greater and gnome-screenshot by running `sudo apt install gnome-screenshot`
+EXIT CODE 127
+Exception('To take screenshots, you must install Pillow version 9.2.0 or greater and gnome-screenshot by running `sudo apt install gnome-screenshot`')
