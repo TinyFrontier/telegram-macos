@@ -1,0 +1,69 @@
+name: Menu in the app
+on:
+  push:
+    branches: [ci-app-menu]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ci-app-menu
+  cancel-in-progress: true
+jobs:
+  linux:
+    name: linux ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: before, repo: TelegramMessenger/Loom, loom: 119e66c4c48b6f03379ad571429bed01cf3dd09f }
+          - { kind: after, repo: TinyFrontier/Loom, loom: 4137401ad4fadf44498295284205282efd216425 }
+    container:
+      image: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+      volumes: ["/usr/share/dotnet:/h/dotnet", "/usr/local/lib/android:/h/android", "/opt/ghc:/h/ghc"]
+    timeout-minutes: 200
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: rm -rf /h/dotnet/* /h/android/* /h/ghc/* || true; df -h .
+      - run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config gcc g++ zstd xz-utils libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev > /dev/null
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal > /dev/null 2>&1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory '*'
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - name: Sources
+        run: |
+          set -e
+          git submodule update --init --depth 1 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tg_owt submodules/tgcalls submodules/libprisma submodules/tinyasr
+          git -C packages/Loom fetch -q --depth 1 https://github.com/${{ matrix.repo }}.git ${{ matrix.loom }}
+          git -C packages/Loom checkout -q ${{ matrix.loom }}
+          git add packages/Loom
+          echo "app $(git rev-parse HEAD^ 2>/dev/null || true) loom $(git -C packages/Loom rev-parse HEAD)"
+          rm -rf submodules/telegram-ios
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          python3 -B tools/engine/stage.py $PWD/e
+      - name: Build
+        run: |
+          set -o pipefail
+          (while sleep 120; do date; tail -c 200 build.log; done) & W=$!
+          python3 -B packages/TelegramHost/build.py --engine $PWD/e > build.log 2>&1 && r=0 || r=$?
+          kill $W
+          grep -E "error:|error\[|Complete|undefined" build.log | sort -u | head -60 | sed 's/^/FACT /' || true
+          [ $r = 0 ] || tail -60 build.log
+          df -h .; exit $r
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "log-linux-${{ matrix.kind }}", path: build.log }
+      - name: Pack
+        run: |
+          B=$(cd packages/TelegramHost/.build/debug && pwd -P)
+          cp packages/Loom/Devkit/gpui/target/release/*.so core-xprojects/calls/build/x64/lib/*.so $B/ 2>/dev/null || true
+          cd $B && ls | grep -v -E '\.(swiftmodule|a|product|build)$|^Modules$|^index$|^helpers' > /tmp/list
+          tar -h --zstd -cf $GITHUB_WORKSPACE/host.tar.zst -T /tmp/list
+          ls -lh $GITHUB_WORKSPACE/host.tar.zst; head -80 /tmp/list
+      - uses: actions/upload-artifact@v4
+        with: { name: "linux-${{ matrix.kind }}", path: host.tar.zst, compression-level: 0, retention-days: 7 }
