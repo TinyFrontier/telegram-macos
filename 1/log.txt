@@ -1,0 +1,6 @@
+/bin/sh: 1: pactl: not found
+/bin/sh: 1: pactl: not found
+
+started, code None
+samples 0 peak 0
+alive
