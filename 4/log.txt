@@ -1,0 +1,16 @@
+drwxr-xr-x 32 root root 4096 Dec  2 10:00 /usr/lib/swift/linux
+/usr/lib/swift/linux/libswiftCore.so
+
+Cxx.swiftmodule
+CxxStdlib.swiftmodule
+Dispatch.swiftmodule
+Distributed.swiftmodule
+Foundation.swiftmodule
+
+started, code None
+The system keyring can't keep the key of the databases, so /home/runner/work/telegram-macos/telegram-macos/root holds it unprotected
+2026-12-26 10:44:20.096 Telegram[5302:dbffb6c0] OfflineAccountSeed: switched to the offline account
+widget.emptychat
+settings.root is bound to SettingsUI.SettingsRootHost, which is not a LoomBoundLibrary
+
+alive
