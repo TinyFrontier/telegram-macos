@@ -1,0 +1,59 @@
+name: Drive the app
+on:
+  push:
+    branches: [ci-app-drive]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  linux:
+    if: contains(github.event.head_commit.message, 'linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env: { GH_TOKEN: "${{ github.token }}" }
+    strategy:
+      fail-fast: false
+      matrix: { n: [31, 32, 33, 34] }
+    steps:
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zstd openbox xvfb xdotool xclip wmctrl scrot dbus-x11 python3-tk python3-dev libfontconfig1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0 libasound2t64 libpulse0 mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk ibus ibus-libpinyin ibus-mozc ibus-hangul tesseract-ocr tesseract-ocr-eng gsettings-desktop-schemas > /dev/null
+          pip install -q --break-system-packages pyautogui pillow
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+          gh run download 51935434302 -R $GITHUB_REPOSITORY -n linux-clean -D .
+          mkdir -p app rt && tar --zstd -xf host.tar.zst -C app && rm host.tar.zst
+          docker run --rm -v $PWD/rt:/o swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 sh -c 'cp -rL /usr/lib/swift/linux /o/; cp -rL /usr/libexec/swift /o/libexec'
+          sudo mkdir -p /usr/lib/swift && sudo cp -r rt/linux /usr/lib/swift/ && sudo chmod -R a+rX /usr/lib/swift
+          export LD_LIBRARY_PATH=$PWD/app:$PWD/rt/linux LANG=C.UTF-8
+          ldd app/Telegram | grep "not found" || true
+          touch ~/.Xauthority
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' bash -c 'openbox & sleep 1; python3 -B ci/drive.py linux${{ matrix.n }} app/Telegram'
+  windows:
+    if: contains(github.event.head_commit.message, 'windows')
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env: { GH_TOKEN: "${{ github.token }}" }
+    strategy:
+      fail-fast: false
+      matrix: { n: [1] }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          pip install -q pyautogui pillow
+          Set-DisplayResolution -Width 1440 -Height 900 -Force
+          if (-not $?) { Set-DisplayResolution -Width 1920 -Height 1080 -Force }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom
+          gh run download x -R $env:GITHUB_REPOSITORY -n x -D .
+          New-Item -ItemType Directory app | Out-Null
+          tar --zstd -xf host.tar.zst -C app; Remove-Item host.tar.zst
+          python -B ci/drive.py windows${{ matrix.n }} app/Telegram.exe
