@@ -1,0 +1,10 @@
+/usr/libexec/xdg-desktop-portal
+/usr/libexec/xdg-desktop-portal-gtk
+/usr/libexec/xdg-desktop-portal-rewrite-launchers
+/usr/libexec/xdg-desktop-portal-validate-icon
+
+0x01000000  0 21   42   1340 840  runnervmdxvd2 Telegram
+0x01800007  0 1402 104  580  420  runnervmdxvd2 files
+0x01c00003  0 143  44   1096 845  runnervmdxvd2 
+
+alive
