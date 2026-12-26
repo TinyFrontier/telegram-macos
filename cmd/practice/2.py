@@ -1,0 +1,6 @@
+click(450,465,3); shot("a")
+click(850,745,1); text("Good mornimg dear friend"); time.sleep(1.5); shot("b")
+right(800,745,1.2); shot("c"); key("escape"); shot("d")
+right(700,745,1.2); shot("e"); key("escape")
+click(420,195,1); text("mornimg lab"); right(400,195,1.2); shot("f"); key("escape"); shot("g")
+sheet("a","b","c","d","e","f",box=(270,108,900,667),cols=2,width=900)

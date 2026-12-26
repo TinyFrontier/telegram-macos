@@ -1,0 +1,5 @@
+click(1090,590,2.5); shot("a")
+click(1100,672,2.5); shot("b")
+key("escape"); click(515,730,2); g.moveTo(420,500); wheel(-15); shot("c")
+key("escape"); click(420,250,2); shot("d")
+sheet("a","b","c","d",box=(270,108,900,667),cols=2,width=900)

@@ -1,0 +1,11 @@
+def rdrag(x,y,a,b,name=None):
+    g.moveTo(x,y); time.sleep(0.2); g.mouseDown(button="right"); time.sleep(1.5); g.moveTo(a,b,0.6); time.sleep(0.4)
+    if name: shot(name)
+    g.mouseUp(button="right"); time.sleep(1)
+box=(270,108,900,667)
+text("bok beleive me "); time.sleep(2); shot("a")
+right(590,452,3); shot("b"); key("escape")
+right(630,452,3); shot("c"); key("down"); shot("d"); key("return",wait=1.5); shot("e"); key("ctrl","z",wait=1); shot("f")
+sh("wmctrl -r Telegram -e 0,271,152,900,300"); time.sleep(2); right(590,430,3); shot("g"); wheel(-10); shot("h"); key("escape")
+sh("wmctrl -r Telegram -e 0,271,130,900,640"); time.sleep(1)
+sheet("a","b","c","d","e","f","g","h",box=box,cols=2,width=900)
