@@ -1,0 +1,3 @@
+runner      7953    6569  1 11:47 ?        00:00:00 /home/runner/work/telegram-macos/telegram-macos/app/DocumentRecognitionService
+
+alive
