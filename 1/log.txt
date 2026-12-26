@@ -1,0 +1,7 @@
+Size(width=1440, height=900)
+started, code None
+2026-12-26 10:45:45.104 Telegram.exe[3660:119c] OfflineAccountSeed: switched to the offline account
+widget.emptychat
+settings.root is bound to SettingsUI.SettingsRootHost, which is not a LoomBoundLibrary
+
+alive
